@@ -28,7 +28,7 @@ namespace DoW4ResourceBarMover
         internal static ConfigEntry<bool> GridEnabled;
         internal static ConfigEntry<int> GridColumns;
         internal static ConfigEntry<float> GridRowGap, GridShiftX;
-        internal static ConfigEntry<bool> SideEnabled;
+        internal static ConfigEntry<bool> SideEnabled, BuildKeyPriority;
         internal static ConfigEntry<string> SidePath;
         internal static ConfigEntry<float> SideGap;
         internal static ConfigFile Cfg;
@@ -50,6 +50,7 @@ namespace DoW4ResourceBarMover
             GridShiftX = Config.Bind("Grid", "ShiftX", -80f, "부대창 전체를 가로로 이동(1440p 기준 픽셀, -왼쪽)");
             SideEnabled = Config.Bind("Side", "Enabled", true, "유닛/건물 정보창을 부대창 오른쪽 옆에 표시");
             SidePath = Config.Bind("Side", "Path", "WindowContainer/InGameHud/InGameHud/EntityContextMenu", "정보창 오브젝트 경로");
+            BuildKeyPriority = Config.Bind("Keys", "BuildMenuPriority", true, "B 건설 메뉴가 열려 있을 때 건설 단축키와 겹치는 유닛 명령 단축키를 잠시 끔");
             SideGap = Config.Bind("Side", "Gap", 8f, "부대창과 정보창 사이 간격(픽셀)");
             var th = new Thread(Boot) { IsBackground = true, Name = "ResourceBarMover" };
             th.Start();
@@ -118,6 +119,7 @@ namespace DoW4ResourceBarMover
                 Safe("부대창", () => Grid.Tick(_frame));
                 Safe("정보창", () => SidePanel.Tick(_frame));
                 if (Plugin.Enabled.Value) Safe("자원창", () => Mover.Tick(_frame));
+                Safe("건설키", () => BuildKeys.Tick(_frame));
             }
             catch (Exception e)
             {
@@ -162,12 +164,25 @@ namespace DoW4ResourceBarMover
             if (a == null || t == null) return;
             float wantX = a[1].x + Plugin.OffsetX.Value, wantY = a[1].y + Plugin.OffsetY.Value;
             float dx = wantX - t[0].x, dy = wantY - t[0].y;
+            SideBySide(wantX, wantY);
             if (Math.Abs(dx) < 0.5f && Math.Abs(dy) < 0.5f) return;
             var p = U.GetVec3(_target, "get_position");
             p.x += dx; p.y += dy;
             U.SetVec3(_target, "set_position", p);
             var t2 = U.WorldCorners(_target);
             Status(frame, $"이동 완료 left={t2[0].x:0} bottom={t2[0].y:0} right={t2[2].x:0} top={t2[2].y:0} parent={U.Name(U.Parent(_target))}");
+        }
+
+        // 오크: 자원 칸(ResourcesContainer)과 WAAAGH 막대(WaaaghContainer)가 위아래로 쌓여 있으므로 나란히 놓음
+        static IntPtr _wTarget, _rc, _wc;
+        static void SideBySide(float x, float y)
+        {
+            if (_wTarget != _target) { _wTarget = _target; _rc = U.FindChild(_target, "ResourcesContainer"); _wc = U.FindChild(_target, "WaaaghContainer"); }
+            if (_rc == IntPtr.Zero || _wc == IntPtr.Zero || !U.ActiveInHierarchy(_rc) || !U.ActiveInHierarchy(_wc)) return;
+            U.MoveTo(_rc, x, y);
+            var r = U.WorldCorners(_rc);
+            if (r == null) return;
+            U.MoveTo(_wc, r[2].x + 6 * U.ScreenH() / 2156f, y);
         }
 
         // 경로로 못 찾을 때: 이름 구조(ResourceBar/Container/Resources, UnitBar/UIArt_UnitBarFrameContainer)로 찾기
@@ -496,6 +511,7 @@ namespace DoW4ResourceBarMover
         static readonly List<float[]> _artInset = new(); // ECM 사각형 대비 여백(좌,하,우,상)
         static bool _wasSel, _factionBuildSeen, _touched, _fbMoved;
         static int _errLogged;
+        internal static bool UnitBuildOpen => _t != IntPtr.Zero && _uBuild != IntPtr.Zero && U.Alive(_uBuild) && U.ActiveInHierarchy(_uBuild);
         internal static void Reset() { _t = IntPtr.Zero; _factionBuildSeen = false; _touched = false; _art.Clear(); _artInset.Clear(); }
 
         static float Alpha(IntPtr tr)
@@ -651,6 +667,93 @@ namespace DoW4ResourceBarMover
             var q = U.GetVec3(_strat, "get_position"); q.x += dx; q.y += dy; U.SetVec3(_strat, "set_position", q);
         }
     }
+    // B 건설 메뉴(일꾼의 BuildModule)가 열려 있는 동안, 건설 단축키와 같은 키를 쓰는 유닛 명령(예: 공격이동 A)을 잠시 꺼서
+    // 건설 단축키가 우선 적용되게 함. 내 컴퓨터의 입력 처리만 바꾸며 게임 데이터나 네트워크는 건드리지 않음
+    static unsafe class BuildKeys
+    {
+        static readonly List<string> _conflicts = new();   // 꺼야 할 유닛 명령 동작 이름
+        static DateTime _defT, _cusT;
+        static readonly List<IntPtr> _disabled = new();
+        static IntPtr[] _assets = Array.Empty<IntPtr>();
+        static int _assetFrame = -100000;
+        static bool _active;
+
+        static string DefaultsPath => Path.Combine(Paths.ConfigPath, "DoW4_DefaultBindings.json");
+        static string CustomPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "DawnOfWar4", "HotkeyPreset_Custom.json");
+
+        static void LoadIfChanged()
+        {
+            try
+            {
+                if (!File.Exists(DefaultsPath)) return;
+                var dt = File.GetLastWriteTimeUtc(DefaultsPath);
+                var ct = File.Exists(CustomPath) ? File.GetLastWriteTimeUtc(CustomPath) : default;
+                if (dt == _defT && ct == _cusT) return;
+                _defT = dt; _cusT = ct;
+                var eff = new Dictionary<string, (string action, string path)>();
+                void Read(string file)
+                {
+                    using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(file));
+                    foreach (var b in doc.RootElement.GetProperty("bindings").EnumerateArray())
+                    {
+                        var id = b.GetProperty("id").GetString(); var act = b.GetProperty("action").GetString(); var path = b.TryGetProperty("path", out var pp) ? pp.GetString() : "";
+                        if (id != null && act != null) eff[id] = (act, path ?? "");
+                    }
+                }
+                Read(DefaultsPath);
+                if (File.Exists(CustomPath)) Read(CustomPath);
+                var buildKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var v in eff.Values) if (v.action.StartsWith("InGameCommandsBuilding/") && v.path.StartsWith("<Keyboard>")) buildKeys.Add(v.path);
+                var conf = new HashSet<string>();
+                foreach (var v in eff.Values) if (v.action.StartsWith("InGameCommands/") && buildKeys.Contains(v.path)) conf.Add(v.action);
+                _conflicts.Clear(); _conflicts.AddRange(conf);
+                Plugin.L.LogInfo("건설 메뉴 우선 단축키: 겹치는 유닛 명령 " + (_conflicts.Count == 0 ? "없음" : string.Join(", ", _conflicts)));
+            }
+            catch (Exception e) { Plugin.L.LogWarning("단축키 파일 읽기 실패: " + e.Message); }
+        }
+
+        public static void Tick(int frame)
+        {
+            if (frame % 120 == 1) LoadIfChanged();
+            bool want = Plugin.BuildKeyPriority.Value && SidePanel.UnitBuildOpen;
+            if (want && _conflicts.Count > 0)
+            {
+                if (frame - _assetFrame > 600 || _assets.Length == 0) { _assetFrame = frame; _assets = FindAssets(); }
+                if (!_active) { _active = true; Plugin.L.LogInfo("B 건설 메뉴 열림: " + string.Join(", ", _conflicts) + " 잠시 끔"); }
+                foreach (var asset in _assets)
+                {
+                    if (!U.Alive(asset)) continue;
+                    foreach (var name in _conflicts)
+                    {
+                        var act = U.FindAction(asset, name);
+                        if (act == IntPtr.Zero || !U.ActionEnabled(act)) continue;
+                        U.ActionCall(act, "Disable");
+                        if (!_disabled.Contains(act)) _disabled.Add(act);
+                    }
+                }
+            }
+            else if (_active)
+            {
+                _active = false;
+                foreach (var act in _disabled)
+                {
+                    try { var map = U.ActionMap(act); if (map == IntPtr.Zero || U.MapEnabled(map)) U.ActionCall(act, "Enable"); } catch { }
+                }
+                _disabled.Clear();
+                Plugin.L.LogInfo("B 건설 메뉴 닫힘: 유닛 명령 단축키 복구");
+            }
+        }
+
+        static IntPtr[] FindAssets()
+        {
+            var arr = U.FindAllAssets("UnityEngine.InputSystem", "InputActionAsset");
+            int n = Il2Cpp.ArrayLength(arr);
+            var r = new IntPtr[n];
+            for (int i = 0; i < n; i++) r[i] = Il2Cpp.ArrayGet(arr, i);
+            return r;
+        }
+    }
+
     // Ctrl+F10: 활성 RectTransform 전체를 파일로 저장
     static unsafe class UiDump
     {
@@ -818,6 +921,32 @@ namespace DoW4ResourceBarMover
             if (go == IntPtr.Zero) return false;
             var r = Il2Cpp.Invoke(M("UnityEngine", "GameObject", "get_activeSelf", 0), go);
             return r != IntPtr.Zero && *(byte*)Il2Cpp.il2cpp_object_unbox(r) != 0;
+        }
+        public static IntPtr FindAllAssets(string ns, string cls)
+        {
+            var k = Il2Cpp.Class(ns, cls);
+            if (k == IntPtr.Zero) return IntPtr.Zero;
+            var type = Il2Cpp.il2cpp_type_get_object(Il2Cpp.il2cpp_class_get_type(k));
+            return Il2Cpp.Invoke(M("UnityEngine", "Resources", "FindObjectsOfTypeAll", 1), IntPtr.Zero, type);
+        }
+        public static IntPtr FindAction(IntPtr asset, string name)
+        {
+            byte no = 0;
+            return Il2Cpp.Invoke(M("UnityEngine.InputSystem", "InputActionAsset", "FindAction", 2), asset, Il2Cpp.Str(name), (IntPtr)(&no));
+        }
+        static bool Bool(IntPtr r) => r != IntPtr.Zero && *(byte*)Il2Cpp.il2cpp_object_unbox(r) != 0;
+        public static bool ActionEnabled(IntPtr act) => Bool(Il2Cpp.Invoke(M("UnityEngine.InputSystem", "InputAction", "get_enabled", 0), act));
+        public static void ActionCall(IntPtr act, string m) => Il2Cpp.Invoke(M("UnityEngine.InputSystem", "InputAction", m, 0), act);
+        public static IntPtr ActionMap(IntPtr act) => Il2Cpp.Invoke(M("UnityEngine.InputSystem", "InputAction", "get_actionMap", 0), act);
+        public static bool MapEnabled(IntPtr map) => Bool(Il2Cpp.Invoke(M("UnityEngine.InputSystem", "InputActionMap", "get_enabled", 0), map));
+
+        public static void MoveTo(IntPtr tr, float left, float bottom)
+        {
+            var c = WorldCorners(tr);
+            if (c == null) return;
+            float dx = left - c[0].x, dy = bottom - c[0].y;
+            if (Math.Abs(dx) < 0.3f && Math.Abs(dy) < 0.3f) return;
+            var q = GetVec3(tr, "get_position"); q.x += dx; q.y += dy; SetVec3(tr, "set_position", q);
         }
         public static void ShowCanvasGroup(IntPtr cg)
         {
