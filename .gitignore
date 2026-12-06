@@ -1,0 +1,7 @@
+downloads/
+tools/
+mods/
+*.zip
+bin/
+obj/
+bepinex_install_manifest.json

@@ -1,0 +1,23 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>disable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>ResourceBarMover</AssemblyName>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <BepInExCore>C:\Program Files (x86)\Steam\steamapps\common\DawnOfWar4\DawnOfWar4\BepInEx\core</BepInExCore>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="$(BepInExCore)\BepInEx.Core.dll" Private="false" />
+    <Reference Include="$(BepInExCore)\BepInEx.Unity.IL2CPP.dll" Private="false" />
+    <Reference Include="$(BepInExCore)\BepInEx.Preloader.Core.dll" Private="false" />
+    <Reference Include="$(BepInExCore)\BepInEx.Unity.Common.dll" Private="false" />
+    <Reference Include="$(BepInExCore)\Il2CppInterop.Runtime.dll" Private="false" />
+    <Reference Include="$(BepInExCore)\Il2CppInterop.Common.dll" Private="false" />
+    <Reference Include="$(BepInExCore)\MonoMod.RuntimeDetour.dll" Private="false" />
+    <Reference Include="$(BepInExCore)\MonoMod.Utils.dll" Private="false" />
+  </ItemGroup>
+</Project>
+
+

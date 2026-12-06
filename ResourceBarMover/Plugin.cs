@@ -1,0 +1,845 @@
+﻿// Dawn of War 4: 자원창(좌상단)을 부대 HUD 위로 옮기는 화면 표시 전용 플러그인.
+// 게임 로직/네트워크는 건드리지 않고, UI RectTransform 의 위치만 매 프레임 맞춥니다.
+// Unity 6.3(metadata v39)은 BepInEx 의 interop 자동 생성이 실패하므로, GameAssembly.dll 의 il2cpp_* API 를 직접 호출합니다.
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using BepInEx;
+using BepInEx.Configuration;
+using BepInEx.Logging;
+using BepInEx.Preloader.Core.Patching;
+using System.Threading;
+using BepInEx.Unity.IL2CPP.Hook;
+
+namespace DoW4ResourceBarMover
+{
+    // BepInEx 의 플러그인 로더는 Unity 6.3 에서 동작하지 않으므로 '프리로더 패처'로 로드하고,
+    // 게임이 초기화된 뒤 별도 스레드에서 프레임 훅을 설치합니다.
+    [PatcherPluginInfo("seo.dow4.resourcebarmover", "DoW4 ResourceBar Mover", "1.0.0")]
+    public class Plugin : BasePatcher
+    {
+        internal static ManualLogSource L;
+        internal static ConfigEntry<bool> Enabled;
+        internal static ConfigEntry<string> TargetPath, AnchorPath, ReparentPath;
+        internal static ConfigEntry<float> OffsetX, OffsetY;
+        internal static ConfigEntry<bool> DumpOnStart;
+        internal static ConfigEntry<bool> GridEnabled;
+        internal static ConfigEntry<int> GridColumns;
+        internal static ConfigEntry<float> GridRowGap, GridShiftX;
+        internal static ConfigEntry<bool> SideEnabled;
+        internal static ConfigEntry<string> SidePath;
+        internal static ConfigEntry<float> SideGap;
+        internal static ConfigFile Cfg;
+
+        public override void Initialize()
+        {
+            L = Log;
+            Cfg = Config;
+            Enabled = Config.Bind("Move", "Enabled", true, "자원창 이동 사용");
+            TargetPath = Config.Bind("Move", "TargetPath", "", "옮길 UI 오브젝트 경로(GameObject.Find 형식)");
+            AnchorPath = Config.Bind("Move", "AnchorPath", "", "기준이 될 부대 HUD 오브젝트 경로. 자원창의 왼쪽 아래 모서리를 이 오브젝트의 왼쪽 위 모서리에 맞춤");
+            ReparentPath = Config.Bind("Move", "ReparentPath", "WindowContainer/InGameHud/InGameHud", "자원창을 이 오브젝트 밑으로 옮김(원래 부모의 표시 영역에 잘려 안 보이는 것 방지). 비우면 옮기지 않음");
+            OffsetX = Config.Bind("Move", "OffsetX", 0f, "기준 위치에서 오른쪽(+)으로 밀 픽셀");
+            OffsetY = Config.Bind("Move", "OffsetY", 6f, "기준 위치에서 위(+)로 밀 픽셀");
+            DumpOnStart = Config.Bind("Debug", "ClassDump", true, "시작할 때 관련 클래스 목록을 class_dump.txt 에 기록");
+            GridEnabled = Config.Bind("Grid", "Enabled", true, "부대창 칸을 여러 줄로 배치");
+            GridColumns = Config.Bind("Grid", "Columns", 10, "한 줄에 놓을 칸 수");
+            GridRowGap = Config.Bind("Grid", "RowGap", 4f, "줄 사이 간격(픽셀)");
+            GridShiftX = Config.Bind("Grid", "ShiftX", -80f, "부대창 전체를 가로로 이동(1440p 기준 픽셀, -왼쪽)");
+            SideEnabled = Config.Bind("Side", "Enabled", true, "유닛/건물 정보창을 부대창 오른쪽 옆에 표시");
+            SidePath = Config.Bind("Side", "Path", "WindowContainer/InGameHud/InGameHud/EntityContextMenu", "정보창 오브젝트 경로");
+            SideGap = Config.Bind("Side", "Gap", 8f, "부대창과 정보창 사이 간격(픽셀)");
+            var th = new Thread(Boot) { IsBackground = true, Name = "ResourceBarMover" };
+            th.Start();
+        }
+
+        static void Boot()
+        {
+            try
+            {
+                // 게임 창이 뜨고 il2cpp 가 초기화될 때까지 대기
+                var proc = System.Diagnostics.Process.GetCurrentProcess();
+                for (int i = 0; i < 600; i++) { proc.Refresh(); if (proc.MainWindowHandle != IntPtr.Zero) break; Thread.Sleep(500); }
+                Thread.Sleep(8000);
+                for (int i = 0; i < 120 && !Il2Cpp.Ready(); i++) Thread.Sleep(1000);
+                Il2Cpp.Init();
+                if (DumpOnStart.Value) Il2Cpp.DumpClasses(new[] { "ResourceBar", "SquadBar", "UnitBar", "Hud", "HUD", "Reserve" });
+                FrameHook.Install();
+                L.LogInfo("ResourceBarMover 준비 완료. 게임 중 Ctrl+F10 을 누르면 UI 구조를 BepInEx\\ui_dump.txt 에 저장합니다.");
+            }
+            catch (Exception e) { L.LogError("초기화 실패: " + e); }
+        }
+    }
+    static unsafe class FrameHook
+    {
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        delegate void StaticVoid(IntPtr methodInfo);
+        static StaticVoid _hook, _orig;
+        static INativeDetour _detour;
+        static int _frame;
+        static bool _dumpHeld;
+
+        [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
+
+        public static void Install()
+        {
+            var canvas = Il2Cpp.Class("UnityEngine", "Canvas");
+            var m = Il2Cpp.Method(canvas, "SendWillRenderCanvases", 0);
+            if (m == IntPtr.Zero) throw new Exception("Canvas.SendWillRenderCanvases 없음");
+            var ptr = *(IntPtr*)m; // MethodInfo.methodPointer
+            _hook = OnFrame;
+            _detour = INativeDetour.CreateAndApply(ptr, _hook, out _orig);
+            Plugin.L.LogInfo($"프레임 훅 설치: 0x{ptr.ToInt64():X}");
+        }
+
+        static readonly Dictionary<string, int> _errAt = new();
+        static void Safe(string what, Action a)
+        {
+            try { a(); }
+            catch (Exception e)
+            {
+                if (!_errAt.TryGetValue(what, out var last) || _frame - last > 600) { _errAt[what] = _frame; Plugin.L.LogError($"{what} 처리 오류: {e.Message}"); }
+                if (what == "부대창") Grid.Reset(); else if (what == "정보창") SidePanel.Reset();
+            }
+        }
+
+        static void OnFrame(IntPtr mi)
+        {
+            _orig(mi);
+            try
+            {
+                _frame++;
+                bool ctrl = (GetAsyncKeyState(0x11) & 0x8000) != 0, f10 = (GetAsyncKeyState(0x79) & 0x8000) != 0;
+                if (ctrl && f10) { if (!_dumpHeld) { _dumpHeld = true; UiDump.Run(); } } else _dumpHeld = false;
+                if (_frame % 120 == 0) Mover.ReloadIfChanged();
+                // 한 기능이 실패해도 나머지는 계속 동작하도록 따로 처리
+                Safe("부대창", () => Grid.Tick(_frame));
+                Safe("정보창", () => SidePanel.Tick(_frame));
+                if (Plugin.Enabled.Value) Safe("자원창", () => Mover.Tick(_frame));
+            }
+            catch (Exception e)
+            {
+                if (_frame % 600 == 1) Plugin.L.LogError("프레임 처리 오류: " + e.Message);
+            }
+        }
+    }
+
+    // 자원창 이동
+    static unsafe class Mover
+    {
+        static IntPtr _target, _anchor;
+        static bool _loggedMissing;
+
+        internal static IntPtr _cT, _cA;      // 이름으로 찾은 대상(진영별 HUD 경로가 달라도 동작)
+        static int _lastScan = -100000;
+
+        public static void Tick(int frame)
+        {
+            if (frame % 30 == 0) // 0.5초마다 다시 찾기(장면 전환/HUD 재생성/진영별 HUD 대응)
+            {
+                _target = FindTarget();
+                _anchor = string.IsNullOrEmpty(Plugin.AnchorPath.Value) ? IntPtr.Zero : U.FindTransform(Plugin.AnchorPath.Value);
+                if (_target == IntPtr.Zero && U.Alive(_cT) && U.ActiveInHierarchy(_cT)) _target = _cT;
+                if (_anchor == IntPtr.Zero && U.Alive(_cA) && U.ActiveInHierarchy(_cA)) _anchor = _cA;
+                if ((_target == IntPtr.Zero || _anchor == IntPtr.Zero) && frame - _lastScan >= 120)
+                {
+                    _lastScan = frame;
+                    ScanByName();
+                    if (_target == IntPtr.Zero) _target = _cT;
+                    if (_anchor == IntPtr.Zero) _anchor = _cA;
+                }
+                if (_target == IntPtr.Zero && !_loggedMissing && frame > 600) { _loggedMissing = true; Plugin.L.LogInfo("자원창 오브젝트를 아직 못 찾았습니다 (메뉴 화면이면 정상)."); }
+            }
+            if (_target == IntPtr.Zero || _anchor == IntPtr.Zero) { Status(frame, "대상 없음 target=" + (_target != IntPtr.Zero) + " anchor=" + (_anchor != IntPtr.Zero)); return; }
+            if (!U.Alive(_target) || !U.Alive(_anchor)) { _target = _anchor = IntPtr.Zero; return; }
+            if (!U.ActiveInHierarchy(_target) || !U.ActiveInHierarchy(_anchor)) { Status(frame, "비활성"); return; }
+            if (frame % 30 == 0) EnsureParent();
+
+            var a = U.WorldCorners(_anchor);   // 0:좌하 1:좌상 2:우상 3:우하
+            var t = U.WorldCorners(_target);
+            if (a == null || t == null) return;
+            float wantX = a[1].x + Plugin.OffsetX.Value, wantY = a[1].y + Plugin.OffsetY.Value;
+            float dx = wantX - t[0].x, dy = wantY - t[0].y;
+            if (Math.Abs(dx) < 0.5f && Math.Abs(dy) < 0.5f) return;
+            var p = U.GetVec3(_target, "get_position");
+            p.x += dx; p.y += dy;
+            U.SetVec3(_target, "set_position", p);
+            var t2 = U.WorldCorners(_target);
+            Status(frame, $"이동 완료 left={t2[0].x:0} bottom={t2[0].y:0} right={t2[2].x:0} top={t2[2].y:0} parent={U.Name(U.Parent(_target))}");
+        }
+
+        // 경로로 못 찾을 때: 이름 구조(ResourceBar/Container/Resources, UnitBar/UIArt_UnitBarFrameContainer)로 찾기
+        static void ScanByName()
+        {
+            var tp = Plugin.TargetPath.Value; var ap = Plugin.AnchorPath.Value;
+            if (string.IsNullOrEmpty(tp) || string.IsNullOrEmpty(ap)) return;
+            string[] tSeg = tp.Split('/'), aSeg = ap.Split('/');
+            string tLeaf = tSeg[^1], tP1 = tSeg.Length > 1 ? tSeg[^2] : null, tP2 = tSeg.Length > 2 ? tSeg[^3] : null;
+            string aLeaf = aSeg[^1], aP1 = aSeg.Length > 1 ? aSeg[^2] : null;
+            var arr = U.FindAll("UnityEngine", "RectTransform");
+            int n = Il2Cpp.ArrayLength(arr);
+            IntPtr foundT = IntPtr.Zero, foundA = IntPtr.Zero;
+            for (int i = 0; i < n && (foundT == IntPtr.Zero || foundA == IntPtr.Zero); i++)
+            {
+                var rt = Il2Cpp.ArrayGet(arr, i);
+                if (rt == IntPtr.Zero) continue;
+                var name = U.Name(rt);
+                if (foundT == IntPtr.Zero && name == tLeaf)
+                {
+                    var p1 = U.Parent(rt);
+                    if (tP1 == null || (p1 != IntPtr.Zero && U.Name(p1) == tP1 && (tP2 == null || U.Name(U.Parent(p1)) == tP2))) foundT = rt;
+                    else if (rt == _cT) foundT = rt;
+                }
+                if (foundA == IntPtr.Zero && name == aLeaf)
+                {
+                    var p1 = U.Parent(rt);
+                    if (aP1 == null || (p1 != IntPtr.Zero && U.Name(p1) == aP1)) foundA = rt;
+                }
+            }
+            if (foundT != IntPtr.Zero && foundT != _cT) Plugin.L.LogInfo("자원창 찾음(이름 검색): " + U.PathOf(foundT));
+            if (foundA != IntPtr.Zero && foundA != _cA) Plugin.L.LogInfo("부대창 찾음(이름 검색): " + U.PathOf(foundA));
+            if (foundT != IntPtr.Zero) _cT = foundT;
+            if (foundA != IntPtr.Zero) _cA = foundA;
+        }
+        static string _lastStatus;
+        static int _lastStatusFrame;
+        static void Status(int frame, string s)
+        {
+            bool sameKind = _lastStatus != null && s.Split(' ')[0] == _lastStatus.Split(' ')[0];
+            if (sameKind && frame - _lastStatusFrame < 1800) return;
+            _lastStatus = s; _lastStatusFrame = frame;
+            Plugin.L.LogInfo("상태: " + s);
+        }
+
+        static void EnsureParent()
+        {
+            var rp = Plugin.ReparentPath.Value;
+            if (string.IsNullOrEmpty(rp)) return;
+            var np = U.FindTransform(rp);
+            if (np == IntPtr.Zero) { var ub = U.Parent(_anchor); np = ub == IntPtr.Zero ? IntPtr.Zero : U.Parent(ub); rp = U.PathOf(np); }
+            if (np == IntPtr.Zero || U.Parent(_target) == np) return;
+            U.SetParent(_target, np);
+            Plugin.L.LogInfo("자원창을 " + rp + " 밑으로 옮김");
+        }
+
+        static DateTime _cfgTime;
+        internal static void ReloadIfChanged()
+        {
+            try
+            {
+                var tm = File.GetLastWriteTimeUtc(Plugin.Cfg.ConfigFilePath);
+                if (_cfgTime == default) { _cfgTime = tm; return; }
+                if (tm != _cfgTime) { _cfgTime = tm; Plugin.Cfg.Reload(); _loggedMissing = false; Plugin.L.LogInfo($"설정 다시 읽음: Target={Plugin.TargetPath.Value} Anchor={Plugin.AnchorPath.Value} Offset=({Plugin.OffsetX.Value},{Plugin.OffsetY.Value})"); }
+            }
+            catch { }
+        }
+
+        static IntPtr FindTarget()
+        {
+            var tp = Plugin.TargetPath.Value;
+            if (string.IsNullOrEmpty(tp)) return IntPtr.Zero;
+            var r = U.FindTransform(tp);
+            if (r != IntPtr.Zero) return r;
+            // 이미 부모를 옮긴 뒤에는 새 경로로 찾기
+            var rp = Plugin.ReparentPath.Value;
+            if (string.IsNullOrEmpty(rp)) return IntPtr.Zero;
+            var leaf = tp.Substring(tp.LastIndexOf('/') + 1);
+            return U.FindTransform(rp + "/" + leaf);
+        }
+    }
+
+    // 부대창 칸을 N열 여러 줄로 배치 (카드 크기 유지, 부대창 테두리는 위로 늘림)
+    static unsafe class Grid
+    {
+        const string ViewportRel = "ScrollViewContainer/UnitCardScrollView/Viewport";
+        const string ScrollRel = "ScrollViewContainer/UnitCardScrollView";
+        const string ToggleRel = "ScrollViewContainer/SMFD_BarContainer(FixedSlots)_Large/SMFD_Bar_Toggle";
+
+        static IntPtr _frameObj, _bar, _viewport, _content, _scroll, _hbar, _build, _toggle;
+        static bool _inited, _applied, _loggedMissing;
+        static V3[] _frameOrig;                 // 원래 테두리 꼭짓점(월드)
+        static float _padL, _padTop, _mL, _mB, _mR, _mT;   // 칸 여백, 테두리-칸영역 여백(월드 픽셀)
+        static V3 _lastVc; static int _stable;
+        internal static IntPtr Bar => U.Alive(_bar) ? _bar : IntPtr.Zero;
+        internal static void Reset() { _frameObj = _bar = _viewport = IntPtr.Zero; _inited = false; _applied = false; _stable = 0; Active = false; _barHas = false; } internal static float FrameRight, FrameBottom, FrameTop; internal static bool Active;
+        static V3 _buildOff, _toggleOff;        // 원래 테두리 오른쪽 위 기준 위치 차이
+        static readonly List<IntPtr> _slots = new();
+        static int _lastLogN = -1;
+
+        static IntPtr FindFrame()
+        {
+            var ap = Plugin.AnchorPath.Value;
+            var f = string.IsNullOrEmpty(ap) ? IntPtr.Zero : U.FindTransform(ap);
+            if (f == IntPtr.Zero && U.Alive(Mover._cA) && U.ActiveInHierarchy(Mover._cA)) f = Mover._cA;
+            return f;
+        }
+
+        public static void Tick(int frame)
+        {
+            if (!Plugin.GridEnabled.Value) { Active = false; if (_applied) Restore(); return; }
+            if (frame % 30 == 0 || _frameObj == IntPtr.Zero)
+            {
+                var f = FindFrame();
+                // ESC 메뉴 등으로 HUD가 잠시 꺼져 못 찾을 때는 기존 대상을 유지(다시 잡으면 이미 바뀐 크기를 원본으로 착각함)
+                if (f != _frameObj && (f != IntPtr.Zero || !U.Alive(_frameObj))) { _frameObj = f; _inited = false; _applied = false; _bar = _viewport = IntPtr.Zero; _stable = 0; Active = false; _barHas = false; }
+            }
+            if (_frameObj == IntPtr.Zero) return;
+            if (!U.Alive(_frameObj)) { _frameObj = IntPtr.Zero; return; }
+            if (!U.ActiveInHierarchy(_frameObj)) { Active = false; return; }
+            if (_bar == IntPtr.Zero || _viewport == IntPtr.Zero) { if (!FindParts()) return; }
+            ShiftBar();
+            if (!_inited)
+            {
+                // HUD 등장 애니메이션 중에는 위치/크기가 변하므로 0.5초 이상 멈춘 뒤 기준값을 잡음
+                if (_bar == IntPtr.Zero || _viewport == IntPtr.Zero) { if (!FindParts()) return; }
+                var v = U.WorldCorners(_viewport);
+                if (v == null) return;
+                bool same = Math.Abs(v[0].x - _lastVc.x) < 0.5f && Math.Abs(v[0].y - _lastVc.y) < 0.5f && Math.Abs(v[2].x - _lastVc.z) < 0.5f;
+                _lastVc = new V3 { x = v[0].x, y = v[0].y, z = v[2].x };
+                _stable = same ? _stable + 1 : 0;
+                if (_stable < 30 || v[1].y < 0 || v[0].y < -(v[1].y - v[0].y) * 0.2f) return;
+                if (!Init()) return;
+            }
+
+            CollectSlots();
+            int n = _slots.Count;
+            if (n == 0) return;
+            int cols = Math.Max(1, Plugin.GridColumns.Value);
+            int rows = (n + cols - 1) / cols;
+            float gap = Plugin.GridRowGap.Value;
+
+            var vc = U.WorldCorners(_viewport);
+            var s0 = U.WorldCorners(_slots[0]);
+            if (vc == null || s0 == null) return;
+            float w = s0[2].x - s0[0].x, h = s0[2].y - s0[0].y;
+            if (w < 2 || h < 2) return;
+            float left = vc[0].x + _padL, top = vc[1].y - _padTop;
+
+            for (int i = 0; i < n; i++)
+            {
+                int col = i % cols, row = i / cols;
+                float wantX = left + col * w;
+                float wantY = top - h + (rows - 1 - row) * (h + gap);
+                var c = i == 0 ? s0 : U.WorldCorners(_slots[i]);
+                if (c == null) continue;
+                float dx = wantX - c[0].x, dy = wantY - c[0].y;
+                if (Math.Abs(dx) < 0.3f && Math.Abs(dy) < 0.3f) continue;
+                var p = U.GetVec3(_slots[i], "get_position");
+                p.x += dx; p.y += dy;
+                U.SetVec3(_slots[i], "set_position", p);
+            }
+
+            // 테두리: 칸 영역 기준(애니메이션 따라감), 폭은 N열에 맞추고 위로 늘림
+            float extraH = (rows - 1) * (h + gap);
+            float fLeft = vc[0].x - _mL, fBottom = vc[0].y - _mB;
+            float newRight = vc[0].x + 2 * _padL + Math.Min(n, cols) * w + _mR;
+            float newTop = vc[1].y + _mT + extraH;
+            Resize(_frameObj, fLeft, fBottom, newRight - fLeft, newTop - fBottom);
+            FrameRight = newRight; FrameBottom = fBottom; FrameTop = newTop; Active = true;
+
+            PlaceAt(_build, newRight + _buildOff.x, newTop + _buildOff.y);
+            PlaceAt(_toggle, newRight + _toggleOff.x, newTop + _toggleOff.y);
+            _applied = true;
+            if (n != _lastLogN) { _lastLogN = n; Plugin.L.LogInfo($"부대창 배치: {n}칸 -> {rows}줄 x {cols}열, 칸 {w:0.#}x{h:0.#}, 테두리 x={fLeft:0}..{newRight:0} y={fBottom:0}..{newTop:0}"); }
+        }
+
+        // 부대창 전체를 가로로 이동(미니맵 쪽). 게임이 위치를 다시 잡으면 그 값을 새 기준으로 삼음
+        static V3 _barNative, _barLast; static bool _barHas;
+        static void ShiftBar()
+        {
+            var p = U.GetVec3(_bar, "get_position");
+            if (!_barHas || Math.Abs(p.x - _barLast.x) > 0.5f || Math.Abs(p.y - _barLast.y) > 0.5f) { _barNative = p; _barHas = true; }
+            var want = _barNative;
+            want.x += Plugin.GridShiftX.Value * U.ScreenH() / 1440f;
+            if (Math.Abs(want.x - p.x) > 0.3f || Math.Abs(want.y - p.y) > 0.3f) U.SetVec3(_bar, "set_position", want);
+            _barLast = want;
+        }
+
+        static bool FindParts()
+        {
+            _bar = U.Parent(_frameObj);
+            if (_bar == IntPtr.Zero) return false;
+            _viewport = U.FindChild(_bar, ViewportRel);
+            _content = _viewport == IntPtr.Zero ? IntPtr.Zero : U.FindChild(_viewport, "Content");
+            if (_viewport == IntPtr.Zero || _content == IntPtr.Zero)
+            {
+                if (!_loggedMissing) { _loggedMissing = true; Plugin.L.LogInfo("부대창 칸 영역을 못 찾음: " + U.PathOf(_bar)); }
+                return false;
+            }
+            _scroll = U.FindChild(_bar, ScrollRel);
+            _hbar = _scroll == IntPtr.Zero ? IntPtr.Zero : U.FindChild(_scroll, "Scrollbar Horizontal");
+            _build = U.FindChild(_bar, "BuildButtonModule");
+            _toggle = U.FindChild(_bar, ToggleRel);
+            return true;
+        }
+
+        static bool Init()
+        {
+            _frameOrig = U.WorldCorners(_frameObj);
+            var vc = U.WorldCorners(_viewport);
+            CollectSlots();
+            if (_frameOrig == null || vc == null || _slots.Count == 0) return false;
+            var s0 = U.WorldCorners(_slots[0]);
+            _padL = Math.Max(0, s0[0].x - vc[0].x);
+            _padTop = Math.Max(0, vc[1].y - s0[1].y);
+            float sh = s0[2].y - s0[0].y;
+            if (_padL > sh * 0.3f || _padTop > sh * 0.3f) { _padL = _padTop = sh * 0.04f; } // 스크롤된 상태였으면 기본값
+            _mL = vc[0].x - _frameOrig[0].x; _mB = vc[0].y - _frameOrig[0].y;
+            _mR = _frameOrig[2].x - vc[2].x; _mT = _frameOrig[2].y - vc[2].y;
+            var fr = new V3 { x = _frameOrig[2].x, y = _frameOrig[2].y };
+            if (_build != IntPtr.Zero) { var b = U.GetVec3(_build, "get_position"); _buildOff = new V3 { x = b.x - fr.x, y = b.y - fr.y }; }
+            if (_toggle != IntPtr.Zero) { var g = U.GetVec3(_toggle, "get_position"); _toggleOff = new V3 { x = g.x - fr.x, y = g.y - fr.y }; }
+
+            // 칸이 잘리지 않게 마스크/스크롤 끄기
+            SetMasks(false);
+            if (_hbar != IntPtr.Zero) U.SetVec3(_hbar, "set_localScale", new V3());
+            _inited = true; _lastLogN = -1;
+            Plugin.L.LogInfo($"부대창 그리드 준비: {U.PathOf(_bar)} build={_build != IntPtr.Zero} toggle={_toggle != IntPtr.Zero} pad=({_padL:0.#},{_padTop:0.#}) frame=({_frameOrig[0].x:0},{_frameOrig[0].y:0})-({_frameOrig[2].x:0},{_frameOrig[2].y:0})");
+            return true;
+        }
+
+        static void SetMasks(bool on)
+        {
+            foreach (var t in new[] { _viewport, _scroll })
+            {
+                if (t == IntPtr.Zero) continue;
+                U.SetBehaviourEnabled(t, "UnityEngine.UI", "RectMask2D", on);
+                U.SetBehaviourEnabled(t, "UnityEngine.UI", "Mask", on);
+            }
+            if (_scroll != IntPtr.Zero) U.SetBehaviourEnabled(_scroll, "UnityEngine.UI", "ScrollRect", on);
+        }
+
+        static void CollectSlots()
+        {
+            _slots.Clear();
+            int ng = U.ChildCount(_content);
+            for (int g = 0; g < ng; g++)
+            {
+                var grp = U.Child(_content, g);
+                if (!U.ActiveInHierarchy(grp)) continue;
+                int nc = U.ChildCount(grp);
+                for (int c = 0; c < nc; c++)
+                {
+                    var cont = U.Child(grp, c);
+                    if (!U.ActiveInHierarchy(cont)) continue;
+                    int ns = U.ChildCount(cont);
+                    for (int s = 0; s < ns; s++)
+                    {
+                        var slot = U.Child(cont, s);
+                        if (U.ActiveInHierarchy(slot)) _slots.Add(slot);
+                    }
+                }
+            }
+        }
+
+        static void Resize(IntPtr rt, float x, float y, float wantW, float wantH)
+        {
+            var c = U.WorldCorners(rt);
+            if (c == null) return;
+            float curW = c[2].x - c[0].x, curH = c[2].y - c[0].y;
+            if (Math.Abs(curW - wantW) > 0.5f || Math.Abs(curH - wantH) > 0.5f)
+            {
+                var r = U.Rect(rt);
+                float sx = r.w > 0.01f ? curW / r.w : 1, sy = r.h > 0.01f ? curH / r.h : 1;
+                if (sx <= 0.0001f || sy <= 0.0001f) return;
+                U.SetSize(rt, 0, wantW / sx);
+                U.SetSize(rt, 1, wantH / sy);
+                c = U.WorldCorners(rt);
+            }
+            float dx = x - c[0].x, dy = y - c[0].y;
+            if (Math.Abs(dx) < 0.3f && Math.Abs(dy) < 0.3f) return;
+            var p = U.GetVec3(rt, "get_position"); p.x += dx; p.y += dy; U.SetVec3(rt, "set_position", p);
+        }
+
+        static void PlaceAt(IntPtr tr, float x, float y)
+        {
+            if (tr == IntPtr.Zero) return;
+            var p = U.GetVec3(tr, "get_position");
+            if (Math.Abs(p.x - x) < 0.3f && Math.Abs(p.y - y) < 0.3f) return;
+            p.x = x; p.y = y; U.SetVec3(tr, "set_position", p);
+        }
+
+        static void Restore()
+        {
+            _applied = false;
+            try
+            {
+                if (!U.Alive(_frameObj) || _frameOrig == null) return;
+                var fo = _frameOrig;
+                Resize(_frameObj, fo[0].x, fo[0].y, fo[2].x - fo[0].x, fo[2].y - fo[0].y);
+                PlaceAt(_build, fo[2].x + _buildOff.x, fo[2].y + _buildOff.y);
+                PlaceAt(_toggle, fo[2].x + _toggleOff.x, fo[2].y + _toggleOff.y);
+                SetMasks(true);
+                if (_hbar != IntPtr.Zero) U.SetVec3(_hbar, "set_localScale", new V3 { x = 1, y = 1, z = 1 });
+                if (_content != IntPtr.Zero) U.MarkLayout(_content);
+                if (_barHas && U.Alive(_bar)) { U.SetVec3(_bar, "set_position", _barNative); _barHas = false; }
+                Plugin.L.LogInfo("부대창 배치를 원래대로 되돌림");
+            }
+            finally { _inited = false; }
+        }
+    }
+
+    // 유닛/건물을 선택해 우하단 창(EntityContextMenu)이 정보·생산 창으로 커지면 부대창 오른쪽 옆으로 옮기고,
+    // 건설 메뉴만 있을 때는 원래 자리(우하단)에 둠. 게임이 위치를 바꾸면(애니메이션) 그 값을 새 기준으로 삼음
+    static unsafe class SidePanel
+    {
+        static IntPtr _t, _strat; static V3 _native, _lastSet, _stratRest; static bool _has, _applied, _wasSel, _stratHas;
+        internal static void Reset() { _t = _strat = IntPtr.Zero; _has = _applied = _stratHas = false; }
+        public static void Tick(int frame)
+        {
+            bool on = Plugin.SideEnabled.Value && Grid.Active;
+            if (frame % 30 == 0 || _t == IntPtr.Zero)
+            {
+                var f = U.FindTransform(Plugin.SidePath.Value);
+                var gb = Grid.Bar;
+                if (f == IntPtr.Zero && gb != IntPtr.Zero) { var hud = U.Parent(gb); var sp = Plugin.SidePath.Value; if (hud != IntPtr.Zero) f = U.FindChild(hud, sp.Substring(sp.LastIndexOf('/') + 1)); }
+                if (f != _t && (f != IntPtr.Zero || !U.Alive(_t))) { _t = f; _has = false; _applied = false; _stratHas = false; _strat = f == IntPtr.Zero ? IntPtr.Zero : U.FindChild(f, "StrategemActionGridModule"); if (f != IntPtr.Zero) Plugin.L.LogInfo("정보창 찾음: " + U.PathOf(f) + " 스트라타젬=" + (_strat != IntPtr.Zero)); }
+            }
+            if (_t == IntPtr.Zero) return;
+            if (!U.Alive(_t)) { _t = IntPtr.Zero; return; }
+            var p = U.GetVec3(_t, "get_position");
+            if (!_has || !_applied || Math.Abs(p.x - _lastSet.x) > 0.5f || Math.Abs(p.y - _lastSet.y) > 0.5f) { _native = p; _has = true; }
+            var c = U.WorldCorners(_t);
+            if (c == null) return;
+            float ox = p.x - _native.x;                       // 지금 적용된 이동량
+            float nL = c[0].x - ox, nR = c[2].x - ox, hgt = c[2].y - c[0].y;
+            float sh = U.ScreenH(), sw = U.ScreenW();
+            bool sel = hgt > sh * 0.25f;                      // 건설 메뉴만: 화면 높이의 약 17%, 유닛/건물 선택: 35% 이상
+            bool onScreen = nL > -5 && nR < sw + 5;
+            var want = _native;
+            if (on && sel && onScreen)
+            {
+                float targetL = Grid.FrameRight + Plugin.SideGap.Value;
+                if (targetL < nL) want.x = _native.x + (targetL - nL);
+            }
+            if (sel != _wasSel) { _wasSel = sel; Plugin.L.LogInfo($"정보창 {(sel ? "선택 표시 -> 부대창 옆" : "건설 메뉴 -> 원래 자리")} 높이={hgt:0}"); }
+            want.z = p.z;
+            if (Math.Abs(want.x - p.x) > 0.3f || Math.Abs(want.y - p.y) > 0.3f) U.SetVec3(_t, "set_position", want);
+            _lastSet = want; _applied = true;
+
+            // 스트라타젬(F1~F3) 창은 항상 건설 메뉴 위 자리(우하단)에 고정
+            if (_strat != IntPtr.Zero && U.Alive(_strat))
+            {
+                var sp = U.GetVec3(_strat, "get_position");
+                if (!sel && Math.Abs(want.x - _native.x) < 0.5f) { if (onScreen) { _stratRest = sp; _stratHas = true; } }
+                else if (on && _stratHas && (Math.Abs(sp.x - _stratRest.x) > 0.3f || Math.Abs(sp.y - _stratRest.y) > 0.3f)) { var r = _stratRest; r.z = sp.z; U.SetVec3(_strat, "set_position", r); }
+            }
+        }
+    }
+    // Ctrl+F10: 활성 RectTransform 전체를 파일로 저장
+    static unsafe class UiDump
+    {
+        public static void Run()
+        {
+            var path = Path.Combine(Paths.BepInExRootPath, $"ui_dump_{DateTime.Now:HHmmss}.txt");
+            var sb = new StringBuilder();
+            sb.AppendLine($"# UI dump {DateTime.Now:s}  screen={U.ScreenW()}x{U.ScreenH()}");
+            var arr = U.FindAll("UnityEngine", "RectTransform");
+            int n = Il2Cpp.ArrayLength(arr);
+            sb.AppendLine($"# RectTransform count={n}");
+            for (int i = 0; i < n; i++)
+            {
+                var rt = Il2Cpp.ArrayGet(arr, i);
+                if (rt == IntPtr.Zero) continue;
+                var c = U.WorldCorners(rt);
+                string box = c == null ? "?" : $"x={c[0].x:0},{c[2].x:0} y={c[0].y:0},{c[2].y:0}";
+                sb.AppendLine($"{U.PathOf(rt)}\t{box}");
+            }
+            sb.AppendLine("# ---- HUD 트리 (비활성 포함) : 경로  상자  active=자신/계층  alpha=CanvasGroup  scale");
+            var root = U.FindTransform("WindowContainer/InGameHud");
+            if (root != IntPtr.Zero) Tree(sb, root, U.PathOf(root), 0);
+            File.WriteAllText(path, sb.ToString(), Encoding.UTF8);
+            Plugin.L.LogInfo($"UI 구조 저장: {path} ({n}개)");
+        }
+        static void Tree(StringBuilder sb, IntPtr tr, string path, int depth)
+        {
+            if (depth > 14) return;
+            var c = U.WorldCorners(tr);
+            string box = c == null ? "?" : $"x={c[0].x:0},{c[2].x:0} y={c[0].y:0},{c[2].y:0}";
+            string alpha = "";
+            try { var cg = U.GetComponent(tr, "UnityEngine", "CanvasGroup"); if (cg != IntPtr.Zero) alpha = $" alpha={U.CanvasAlpha(cg):0.##}"; } catch { }
+            var sc = U.GetVec3(tr, "get_localScale");
+            sb.AppendLine($"{path}\t{box}\tactive={(U.ActiveSelf(tr) ? 1 : 0)}/{(U.ActiveInHierarchy(tr) ? 1 : 0)}{alpha} scale={sc.x:0.##}");
+            int n = U.ChildCount(tr);
+            for (int i = 0; i < n; i++) { var ch = U.Child(tr, i); if (ch != IntPtr.Zero) Tree(sb, ch, path + "/" + U.Name(ch), depth + 1); }
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)] struct V3 { public float x, y, z; }
+
+    // Unity API 를 il2cpp 로 호출하는 작은 도우미
+    static unsafe class U
+    {
+        static readonly Dictionary<string, IntPtr> _m = new();
+        static IntPtr M(string ns, string cls, string name, int argc)
+        {
+            var key = $"{ns}.{cls}::{name}/{argc}";
+            if (_m.TryGetValue(key, out var v)) return v;
+            var k = Il2Cpp.Class(ns, cls);
+            v = k == IntPtr.Zero ? IntPtr.Zero : Il2Cpp.Method(k, name, argc);
+            if (v == IntPtr.Zero) Plugin.L.LogWarning("메서드 없음: " + key);
+            _m[key] = v; return v;
+        }
+
+        public static IntPtr FindTransform(string path)
+        {
+            var go = Il2Cpp.Invoke(M("UnityEngine", "GameObject", "Find", 1), IntPtr.Zero, Il2Cpp.Str(path));
+            if (go == IntPtr.Zero) return IntPtr.Zero;
+            return Il2Cpp.Invoke(M("UnityEngine", "GameObject", "get_transform", 0), go);
+        }
+
+        public static bool Alive(IntPtr obj)
+        {
+            if (obj == IntPtr.Zero) return false;
+            var r = Il2Cpp.Invoke(M("UnityEngine", "Object", "op_Implicit", 1), IntPtr.Zero, obj);
+            return r != IntPtr.Zero && *(byte*)Il2Cpp.il2cpp_object_unbox(r) != 0;
+        }
+        public static IntPtr Parent(IntPtr tr) => Il2Cpp.Invoke(M("UnityEngine", "Transform", "get_parent", 0), tr);
+        public static void SetParent(IntPtr tr, IntPtr parent)
+        {
+            byte keepWorld = 1;
+            Il2Cpp.Invoke(M("UnityEngine", "Transform", "SetParent", 2), tr, parent, (IntPtr)(&keepWorld));
+        }
+
+        public static bool ActiveInHierarchy(IntPtr tr)
+        {
+            var go = Il2Cpp.Invoke(M("UnityEngine", "Component", "get_gameObject", 0), tr);
+            if (go == IntPtr.Zero) return false;
+            var r = Il2Cpp.Invoke(M("UnityEngine", "GameObject", "get_activeInHierarchy", 0), go);
+            return r != IntPtr.Zero && *(byte*)Il2Cpp.il2cpp_object_unbox(r) != 0;
+        }
+
+        public static V3 GetVec3(IntPtr obj, string getter)
+        {
+            var r = Il2Cpp.Invoke(M("UnityEngine", "Transform", getter, 0), obj);
+            return r == IntPtr.Zero ? default : *(V3*)Il2Cpp.il2cpp_object_unbox(r);
+        }
+        public static void SetVec3(IntPtr obj, string setter, V3 v)
+        {
+            Il2Cpp.InvokeRaw(M("UnityEngine", "Transform", setter, 1), obj, (IntPtr)(&v));
+        }
+
+        static IntPtr _v3Class;
+        public static V3[] WorldCorners(IntPtr rt)
+        {
+            var m = M("UnityEngine", "RectTransform", "GetWorldCorners", 1);
+            if (m == IntPtr.Zero) return null;
+            if (_v3Class == IntPtr.Zero) _v3Class = Il2Cpp.Class("UnityEngine", "Vector3");
+            var arr = Il2Cpp.il2cpp_array_new(_v3Class, (UIntPtr)4);
+            Il2Cpp.Invoke(m, rt, arr);
+            var res = new V3[4];
+            var data = (V3*)((byte*)arr + Il2Cpp.ArrayDataOffset);
+            for (int i = 0; i < 4; i++) res[i] = data[i];
+            return res;
+        }
+
+        public static string Name(IntPtr obj)
+        {
+            return Il2Cpp.ReadStr(Il2Cpp.Invoke(M("UnityEngine", "Object", "get_name", 0), obj));
+        }
+        public static string PathOf(IntPtr tr)
+        {
+            var parts = new List<string>();
+            var cur = tr; int guard = 0;
+            while (cur != IntPtr.Zero && guard++ < 40)
+            {
+                parts.Add(Name(cur));
+                cur = Il2Cpp.Invoke(M("UnityEngine", "Transform", "get_parent", 0), cur);
+            }
+            parts.Reverse();
+            return string.Join("/", parts);
+        }
+
+        public static IntPtr FindAll(string ns, string cls)
+        {
+            var type = Il2Cpp.il2cpp_type_get_object(Il2Cpp.il2cpp_class_get_type(Il2Cpp.Class(ns, cls)));
+            var m = M("UnityEngine", "Object", "FindObjectsOfType", 1);
+            if (m != IntPtr.Zero) return Il2Cpp.Invoke(m, IntPtr.Zero, type);
+            var m2 = M("UnityEngine", "Object", "FindObjectsByType", 2);
+            int sortNone = 0;
+            return Il2Cpp.InvokeRaw2(m2, IntPtr.Zero, type, (IntPtr)(&sortNone));
+        }
+
+        public static int ChildCount(IntPtr tr) { var r = Il2Cpp.Invoke(M("UnityEngine", "Transform", "get_childCount", 0), tr); return r == IntPtr.Zero ? 0 : *(int*)Il2Cpp.il2cpp_object_unbox(r); }
+        public static IntPtr Child(IntPtr tr, int i) => Il2Cpp.Invoke(M("UnityEngine", "Transform", "GetChild", 1), tr, (IntPtr)(&i));
+        public static IntPtr FindChild(IntPtr tr, string rel) => Il2Cpp.Invoke(M("UnityEngine", "Transform", "Find", 1), tr, Il2Cpp.Str(rel));
+
+        public struct RectF { public float x, y, w, h; }
+        public static RectF Rect(IntPtr rt) { var r = Il2Cpp.Invoke(M("UnityEngine", "RectTransform", "get_rect", 0), rt); return r == IntPtr.Zero ? default : *(RectF*)Il2Cpp.il2cpp_object_unbox(r); }
+        public static void SetSize(IntPtr rt, int axis, float size) => Il2Cpp.Invoke(M("UnityEngine", "RectTransform", "SetSizeWithCurrentAnchors", 2), rt, (IntPtr)(&axis), (IntPtr)(&size));
+        public static void MarkLayout(IntPtr rt) => Il2Cpp.Invoke(M("UnityEngine.UI", "LayoutRebuilder", "MarkLayoutForRebuild", 1), IntPtr.Zero, rt);
+
+        static IntPtr _getComp;
+        public static IntPtr GetComponent(IntPtr comp, string ns, string cls)
+        {
+            if (_getComp == IntPtr.Zero) _getComp = Il2Cpp.MethodByParam(Il2Cpp.Class("UnityEngine", "Component"), "GetComponent", "System.Type");
+            var k = Il2Cpp.Class(ns, cls);
+            if (_getComp == IntPtr.Zero || k == IntPtr.Zero) return IntPtr.Zero;
+            var type = Il2Cpp.il2cpp_type_get_object(Il2Cpp.il2cpp_class_get_type(k));
+            return Il2Cpp.Invoke(_getComp, comp, type);
+        }
+        public static void SetBehaviourEnabled(IntPtr comp, string ns, string cls, bool on)
+        {
+            var b = GetComponent(comp, ns, cls);
+            if (b == IntPtr.Zero || !Alive(b)) return;
+            byte v = (byte)(on ? 1 : 0);
+            Il2Cpp.Invoke(M("UnityEngine", "Behaviour", "set_enabled", 1), b, (IntPtr)(&v));
+            Plugin.L.LogInfo($"{cls} {(on ? "켬" : "끔")}: {PathOf(comp)}");
+        }
+
+        public static bool ActiveSelf(IntPtr tr)
+        {
+            var go = Il2Cpp.Invoke(M("UnityEngine", "Component", "get_gameObject", 0), tr);
+            if (go == IntPtr.Zero) return false;
+            var r = Il2Cpp.Invoke(M("UnityEngine", "GameObject", "get_activeSelf", 0), go);
+            return r != IntPtr.Zero && *(byte*)Il2Cpp.il2cpp_object_unbox(r) != 0;
+        }
+        public static float CanvasAlpha(IntPtr cg) { var r = Il2Cpp.Invoke(M("UnityEngine", "CanvasGroup", "get_alpha", 0), cg); return r == IntPtr.Zero ? -1 : *(float*)Il2Cpp.il2cpp_object_unbox(r); }
+
+        public static int ScreenW()
+        { var r = Il2Cpp.Invoke(M("UnityEngine", "Screen", "get_width", 0), IntPtr.Zero); return r == IntPtr.Zero ? 0 : *(int*)Il2Cpp.il2cpp_object_unbox(r); }
+        public static int ScreenH() { var r = Il2Cpp.Invoke(M("UnityEngine", "Screen", "get_height", 0), IntPtr.Zero); return r == IntPtr.Zero ? 0 : *(int*)Il2Cpp.il2cpp_object_unbox(r); }
+    }
+
+    static unsafe class Il2Cpp
+    {
+        const string GA = "GameAssembly";
+        [DllImport(GA)] public static extern IntPtr il2cpp_domain_get();
+        [DllImport(GA)] public static extern IntPtr il2cpp_domain_get_assemblies(IntPtr domain, ref UIntPtr size);
+        [DllImport(GA)] public static extern IntPtr il2cpp_assembly_get_image(IntPtr asm);
+        [DllImport(GA)] public static extern IntPtr il2cpp_image_get_name(IntPtr img);
+        [DllImport(GA)] public static extern UIntPtr il2cpp_image_get_class_count(IntPtr img);
+        [DllImport(GA)] public static extern IntPtr il2cpp_image_get_class(IntPtr img, UIntPtr idx);
+        [DllImport(GA)] public static extern IntPtr il2cpp_class_get_name(IntPtr k);
+        [DllImport(GA)] public static extern IntPtr il2cpp_class_get_namespace(IntPtr k);
+        [DllImport(GA)] public static extern IntPtr il2cpp_class_get_methods(IntPtr k, ref IntPtr iter);
+        [DllImport(GA)] public static extern IntPtr il2cpp_class_get_fields(IntPtr k, ref IntPtr iter);
+        [DllImport(GA)] public static extern IntPtr il2cpp_class_get_parent(IntPtr k);
+        [DllImport(GA)] public static extern IntPtr il2cpp_field_get_name(IntPtr f);
+        [DllImport(GA)] public static extern int il2cpp_field_get_offset(IntPtr f);
+        [DllImport(GA)] public static extern IntPtr il2cpp_field_get_type(IntPtr f);
+        [DllImport(GA)] public static extern IntPtr il2cpp_type_get_name(IntPtr t);
+        [DllImport(GA)] public static extern IntPtr il2cpp_method_get_name(IntPtr m);
+        [DllImport(GA)] public static extern uint il2cpp_method_get_param_count(IntPtr m);
+        [DllImport(GA)] public static extern IntPtr il2cpp_class_from_name(IntPtr img, [MarshalAs(UnmanagedType.LPUTF8Str)] string ns, [MarshalAs(UnmanagedType.LPUTF8Str)] string name);
+        [DllImport(GA)] public static extern IntPtr il2cpp_class_get_method_from_name(IntPtr k, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int argc);
+        [DllImport(GA)] public static extern IntPtr il2cpp_runtime_invoke(IntPtr m, IntPtr obj, IntPtr* args, ref IntPtr exc);
+        [DllImport(GA)] public static extern IntPtr il2cpp_class_get_type(IntPtr k);
+        [DllImport(GA)] public static extern IntPtr il2cpp_type_get_object(IntPtr t);
+        [DllImport(GA)] public static extern IntPtr il2cpp_string_new([MarshalAs(UnmanagedType.LPUTF8Str)] string s);
+        [DllImport(GA)] public static extern IntPtr il2cpp_object_unbox(IntPtr o);
+        [DllImport(GA)] public static extern IntPtr il2cpp_array_new(IntPtr elemClass, UIntPtr len);
+
+        public const int ArrayDataOffset = 32; // klass, monitor, bounds, max_length
+        static List<IntPtr> _images;
+
+        [DllImport(GA)] public static extern IntPtr il2cpp_thread_attach(IntPtr domain);
+        public static bool Ready()
+        {
+            var d = il2cpp_domain_get(); if (d == IntPtr.Zero) return false;
+            UIntPtr n = UIntPtr.Zero; il2cpp_domain_get_assemblies(d, ref n); return (ulong)n > 10;
+        }
+        public static void Init()
+        {
+            _images = new List<IntPtr>();
+            UIntPtr n = UIntPtr.Zero;
+            il2cpp_thread_attach(il2cpp_domain_get());
+            var asms = il2cpp_domain_get_assemblies(il2cpp_domain_get(), ref n);
+            for (ulong i = 0; i < (ulong)n; i++) _images.Add(il2cpp_assembly_get_image(((IntPtr*)asms)[i]));
+            Plugin.L.LogInfo($"il2cpp 어셈블리 {_images.Count}개");
+        }
+
+        static readonly Dictionary<string, IntPtr> _classes = new();
+        public static IntPtr Class(string ns, string name)
+        {
+            var key = ns + "." + name;
+            if (_classes.TryGetValue(key, out var k)) return k;
+            k = IntPtr.Zero;
+            foreach (var img in _images) { k = il2cpp_class_from_name(img, ns, name); if (k != IntPtr.Zero) break; }
+            _classes[key] = k; return k;
+        }
+
+        [DllImport(GA)] public static extern IntPtr il2cpp_method_get_param(IntPtr m, uint index);
+        public static IntPtr MethodByParam(IntPtr klass, string name, string paramType)
+        {
+            for (var k = klass; k != IntPtr.Zero; k = il2cpp_class_get_parent(k))
+            {
+                IntPtr it = IntPtr.Zero, m;
+                while ((m = il2cpp_class_get_methods(k, ref it)) != IntPtr.Zero)
+                {
+                    if (Marshal.PtrToStringUTF8(il2cpp_method_get_name(m)) != name || il2cpp_method_get_param_count(m) != 1) continue;
+                    if (Marshal.PtrToStringUTF8(il2cpp_type_get_name(il2cpp_method_get_param(m, 0))) == paramType) return m;
+                }
+            }
+            return IntPtr.Zero;
+        }
+
+        public static IntPtr Method(IntPtr klass, string name, int argc)
+        {
+            for (var k = klass; k != IntPtr.Zero; k = il2cpp_class_get_parent(k))
+            {
+                var m = il2cpp_class_get_method_from_name(k, name, argc);
+                if (m != IntPtr.Zero) return m;
+            }
+            return IntPtr.Zero;
+        }
+
+        public static IntPtr Invoke(IntPtr m, IntPtr obj, params IntPtr[] refArgs)
+        {
+            if (m == IntPtr.Zero) return IntPtr.Zero;
+            IntPtr exc = IntPtr.Zero;
+            IntPtr* args = stackalloc IntPtr[Math.Max(1, refArgs.Length)];
+            for (int i = 0; i < refArgs.Length; i++) args[i] = refArgs[i];
+            var r = il2cpp_runtime_invoke(m, obj, args, ref exc);
+            if (exc != IntPtr.Zero) throw new Exception("il2cpp 예외: " + Str(m));
+            return r;
+        }
+        // 값 형식 인자(포인터로 전달)
+        public static IntPtr InvokeRaw(IntPtr m, IntPtr obj, IntPtr valuePtr) => Invoke(m, obj, valuePtr);
+        public static IntPtr InvokeRaw2(IntPtr m, IntPtr obj, IntPtr a, IntPtr b) => Invoke(m, obj, a, b);
+
+        public static IntPtr Str(string s) => il2cpp_string_new(s);
+        static string Str(IntPtr method) => Marshal.PtrToStringUTF8(il2cpp_method_get_name(method));
+        public static string ReadStr(IntPtr s)
+        {
+            if (s == IntPtr.Zero) return "";
+            int len = *(int*)((byte*)s + 16);
+            return new string((char*)((byte*)s + 20), 0, len);
+        }
+        public static int ArrayLength(IntPtr a) => a == IntPtr.Zero ? 0 : (int)*(long*)((byte*)a + 24);
+        public static IntPtr ArrayGet(IntPtr a, int i) => ((IntPtr*)((byte*)a + ArrayDataOffset))[i];
+
+        public static void DumpClasses(string[] keys)
+        {
+            var sb = new StringBuilder();
+            int found = 0;
+            foreach (var img in _images)
+            {
+                var imgName = Marshal.PtrToStringUTF8(il2cpp_image_get_name(img));
+                ulong cnt = (ulong)il2cpp_image_get_class_count(img);
+                for (ulong i = 0; i < cnt; i++)
+                {
+                    var k = il2cpp_image_get_class(img, (UIntPtr)i);
+                    var name = Marshal.PtrToStringUTF8(il2cpp_class_get_name(k)) ?? "";
+                    bool hit = false; foreach (var key in keys) if (name.Contains(key)) { hit = true; break; }
+                    if (!hit) continue;
+                    found++;
+                    var ns = Marshal.PtrToStringUTF8(il2cpp_class_get_namespace(k));
+                    var parent = il2cpp_class_get_parent(k);
+                    sb.AppendLine($"[{imgName}] {ns}.{name} : {(parent == IntPtr.Zero ? "" : Marshal.PtrToStringUTF8(il2cpp_class_get_name(parent)))}");
+                    IntPtr it = IntPtr.Zero, f;
+                    while ((f = il2cpp_class_get_fields(k, ref it)) != IntPtr.Zero)
+                        sb.AppendLine($"    field {Marshal.PtrToStringUTF8(il2cpp_field_get_name(f))} : {Marshal.PtrToStringUTF8(il2cpp_type_get_name(il2cpp_field_get_type(f)))} @{il2cpp_field_get_offset(f)}");
+                    it = IntPtr.Zero; IntPtr m;
+                    while ((m = il2cpp_class_get_methods(k, ref it)) != IntPtr.Zero)
+                        sb.AppendLine($"    method {Marshal.PtrToStringUTF8(il2cpp_method_get_name(m))}({il2cpp_method_get_param_count(m)})");
+                }
+            }
+            var path = Path.Combine(Paths.BepInExRootPath, "class_dump.txt");
+            File.WriteAllText(path, sb.ToString(), Encoding.UTF8);
+            Plugin.L.LogInfo($"클래스 덤프 {found}개 -> {path}");
+        }
+    }
+}

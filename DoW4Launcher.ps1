@@ -1,0 +1,641 @@
+﻿# Dawn of War 4 런처: 설정 백업/롤백 + 단축키 편집기(유닛/건설/구조물 단축키 중복 허용)
+# 게임 설치 폴더의 파일은 전혀 수정하지 않습니다. 문서\DawnOfWar4 의 사용자 설정 파일만 다룹니다.
+param(
+    [string]$SettingsDir,
+    [string]$BackupRoot,
+    [switch]$NoGui,
+    [int]$StartTab = 0
+)
+
+$ErrorActionPreference = 'Stop'
+$AppId = '2272360'
+$Docs = [Environment]::GetFolderPath('MyDocuments')
+if (-not $SettingsDir) {
+    $SettingsDir = Join-Path $Docs 'DawnOfWar4'
+    if (-not (Test-Path $SettingsDir)) { $SettingsDir = Join-Path $env:USERPROFILE 'Documents\DawnOfWar4' }
+}
+if (-not $BackupRoot) { $BackupRoot = Join-Path (Split-Path $SettingsDir -Parent) 'DoW4_Backups' }
+$SettingFiles = @('game_settings.json', 'HotkeyPreset_Custom.json', 'InputOverrides.json', 'UserProfile.bytes')
+$PresetFile = Join-Path $SettingsDir 'HotkeyPreset_Custom.json'
+$OverrideFile = Join-Path $SettingsDir 'InputOverrides.json'
+$DesiredFile = Join-Path $BackupRoot 'my_hotkeys.json'
+$Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+# 서로 같은 키를 써도 되는 그룹(유닛 명령 / 건설 메뉴 / 구조물 명령은 독립적으로 동작)
+$IndependentGroups = @('InGameCommands', 'InGameCommandsBuilding', 'InGameStructureCommands')
+$GroupNames = @{
+    'Camera' = '카메라'; 'Gameplay' = '게임플레이'; 'UI' = 'UI'
+    'InGameCommands' = '유닛 명령'; 'InGameCommandsBuilding' = '건설 메뉴'; 'InGameStructureCommands' = '구조물 명령'
+}
+
+# 동작의 한글 이름. 런처의 단축키 탭에서 우클릭 > '이름 바꾸기'로 고치면 DoW4_HotkeyNames.json 에 저장됩니다.
+$NamesFile = Join-Path $PSScriptRoot 'DoW4_HotkeyNames.json'
+$DefaultNames = [ordered]@{
+    'Camera/MoveCameraUp' = '카메라 위로 이동'; 'Camera/MoveCameraLeft' = '카메라 왼쪽 이동'
+    'Camera/MoveCameraDown' = '카메라 아래로 이동'; 'Camera/MoveCameraRight' = '카메라 오른쪽 이동'
+    'Camera/KeyboardRotateCW' = '카메라 시계 방향 회전'; 'Camera/KeyboardRotateCCW' = '카메라 반시계 방향 회전'
+    'Camera/ZoomIn' = '카메라 확대'; 'Camera/ZoomOut' = '카메라 축소'; 'Camera/FreeLook' = '자유 시점'
+    'Gameplay/SelectHq' = '본부 선택'; 'UI/DeployReserve' = '예비대 배치'
+    'Gameplay/OpenBuildMenu' = '건설 메뉴 열기'; 'Gameplay/CycleMainSelection' = '선택 순환'
+    'Gameplay/SaveGame' = '게임 저장'; 'Gameplay/LoadGame' = '게임 불러오기'; 'Gameplay/QueueOrder' = '명령 예약'
+    'Gameplay/Pause' = '일시정지'; 'Gameplay/SelectProd1' = '생산 건물 1 선택'; 'Gameplay/SelectProd2' = '생산 건물 2 선택'
+    'Gameplay/SelectProd3' = '생산 건물 3 선택'; 'Gameplay/SelectResearch' = '연구 건물 선택'
+    'UI/FocusNotification' = '알림 위치로 이동'
+    'InGameCommands/Order_Slot_1' = '후퇴'; 'InGameCommands/Order_Slot_2' = '공격이동'; 'InGameCommands/Order_Slot_3' = '정지'
+    'InGameCommands/ToggleCombatStance' = '전투 태세 전환'
+}
+function Get-ActionNames {
+    $n = [ordered]@{}
+    foreach ($k in $DefaultNames.Keys) { $n[$k] = $DefaultNames[$k] }
+    if (Test-Path $NamesFile) {
+        try {
+            $j = [IO.File]::ReadAllText($NamesFile, [Text.Encoding]::UTF8) | ConvertFrom-Json
+            foreach ($p in $j.PSObject.Properties) { $n[$p.Name] = $p.Value }
+        } catch { }
+    }
+    return $n
+}
+function Save-ActionName([string]$action, [string]$name) {
+    $j = [ordered]@{}
+    if (Test-Path $NamesFile) {
+        try { foreach ($p in ([IO.File]::ReadAllText($NamesFile, [Text.Encoding]::UTF8) | ConvertFrom-Json).PSObject.Properties) { $j[$p.Name] = $p.Value } } catch { }
+    }
+    if ($name) { $j[$action] = $name } else { $j.Remove($action) }
+    [IO.File]::WriteAllText($NamesFile, ($j | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+}
+# 이름이 정해지지 않은 슬롯은 '유닛 명령 슬롯 2'처럼 표시 (번호는 파일 그대로)
+function Get-ActionLabel([string]$action, $names) {
+    if (-not $names) { $names = Get-ActionNames }
+    if ($names.Contains($action) -and $names[$action]) { return $names[$action] }
+    $short = ($action -split '/', 2)[1]
+    if ($short -match '^Structure_Slot_(\d+)$') { return "유닛$([int]$Matches[1] + 1)생산" }
+    if ($short -match '^Building_Slot_(\d+)$') { return "구조물$([int]$Matches[1] + 1)건설" }
+    if ($short -match '^Order_Slot_(\d+)$') { return "유닛 명령 슬롯 $($Matches[1])" }
+    if ($short -match '^Structure_Order_Slot_(\d+)$') { return "구조물 명령 $([int]$Matches[1] + 1)" }
+    if ($short -match '^Structure_Skill_(\d+)$') { return "구조물 스킬 $([int]$Matches[1] + 1)" }
+    if ($short -match '^Structure_Research_(\d+)$') { return "연구 $([int]$Matches[1] + 1)" }
+    if ($short -match '^Reserve_Slot_(\d+)$') { return "예비대 $([int]$Matches[1] + 1)" }
+    if ($short -match '^Wargear_Slot_(\d+)$') { return "장비 $([int]$Matches[1] + 1)" }
+    if ($short -match '^stratagem_skill_(\d+)$') { return "전략 스킬 $([int]$Matches[1] + 1)" }
+    return $short
+}
+
+# ---------------- 백업 / 롤백 ----------------
+function New-SettingsBackup([string]$Label = '수동') {
+    $stamp = Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'
+    $safe = ($Label -replace '[\\/:*?"<>|]', '_')
+    $dir = Join-Path $BackupRoot "$stamp`_$safe"
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    foreach ($f in $SettingFiles) {
+        $src = Join-Path $SettingsDir $f
+        if (Test-Path $src) { Copy-Item $src (Join-Path $dir $f) -Force }
+    }
+    return $dir
+}
+
+function Get-SettingsBackups {
+    if (-not (Test-Path $BackupRoot)) { return @() }
+    @(Get-ChildItem $BackupRoot -Directory | Sort-Object Name -Descending)
+}
+
+function Restore-SettingsBackup([string]$BackupDir) {
+    if (-not (Test-Path $BackupDir)) { throw "백업 폴더가 없습니다: $BackupDir" }
+    $safety = New-SettingsBackup '롤백직전_자동'
+    foreach ($f in $SettingFiles) {
+        $src = Join-Path $BackupDir $f
+        if (Test-Path $src) { Copy-Item $src (Join-Path $SettingsDir $f) -Force }
+    }
+    return $safety
+}
+
+# ---------------- 단축키 파일 ----------------
+# HotkeyPreset_Custom.json 에는 '기본값에서 바꾼 키'만 저장됩니다. 그래서 게임 데이터에서 읽어 둔
+# 기본 단축키 목록(DoW4_DefaultBindings.json)에 사용자 파일을 덮어 전체 목록을 만듭니다.
+$DefaultsFile = Join-Path $PSScriptRoot 'DoW4_DefaultBindings.json'
+function New-BindingRow($id, $action, $path, $defaultPath, [bool]$inPreset) {
+    $grp = ($action -split '/')[0]
+    [pscustomobject]@{
+        Id = $id; Action = $action; Group = $grp
+        GroupName = $(if ($GroupNames[$grp]) { $GroupNames[$grp] } else { $grp })
+        Path = $path; OriginalPath = $path; DefaultPath = $defaultPath; InPreset = $inPreset; Secondary = $false
+    }
+}
+function Read-Bindings {
+    $preset = @{}
+    foreach ($b in ([IO.File]::ReadAllText($PresetFile) | ConvertFrom-Json).bindings) { $preset[$b.id] = $b }
+    $rows = New-Object System.Collections.ArrayList
+    $seen = @{}
+    if (Test-Path $DefaultsFile) {
+        foreach ($d in ([IO.File]::ReadAllText($DefaultsFile, [Text.Encoding]::UTF8) | ConvertFrom-Json).bindings) {
+            $inP = $preset.ContainsKey($d.id)
+            $path = if ($inP) { $preset[$d.id].path } else { $d.path }
+            $row = New-BindingRow $d.id $d.action $path $d.path $inP
+            if ($seen.ContainsKey($d.action)) { $row.Secondary = $true }
+            $seen[$d.action] = $true
+            [void]$rows.Add($row)
+        }
+    }
+    # 기본 목록에 없는 항목(게임 업데이트로 새로 생긴 키 등)은 파일 내용 그대로 추가
+    $known = @{}; foreach ($r in $rows) { $known[$r.Id] = $true }
+    foreach ($id in $preset.Keys) {
+        if ($known.ContainsKey($id)) { continue }
+        $b = $preset[$id]
+        $row = New-BindingRow $b.id $b.action $b.path $null $true
+        if ($seen.ContainsKey($b.action)) { $row.Secondary = $true }
+        $seen[$b.action] = $true
+        [void]$rows.Add($row)
+    }
+    # 유닛 명령 / 건설 메뉴 / 구조물 명령을 위에, 카메라 등은 아래에 표시
+    $order = @{ 'InGameCommands' = 0; 'InGameCommandsBuilding' = 1; 'InGameStructureCommands' = 2; 'Gameplay' = 3; 'UI' = 4; 'Camera' = 5 }
+    $i = 0
+    $rows | ForEach-Object { [pscustomobject]@{ R = $_; K = $(if ($order.ContainsKey($_.Group)) { $order[$_.Group] } else { 9 }); I = $i++ } } |
+        Sort-Object K, I | ForEach-Object { $_.R }
+}
+
+# 'Order_Slot_3' -> 'Order_Slot' 처럼 같은 종류의 슬롯끼리 묶음
+function Get-Family([string]$action) { (($action -split '/', 2)[1]) -replace '_?\d+$', '' }
+function Test-CanShare($a, $b) {
+    $ia = $IndependentGroups -contains $a.Group; $ib = $IndependentGroups -contains $b.Group
+    if (-not ($ia -and $ib)) { return $false }          # 카메라/게임플레이/UI 키와 겹치면 표시
+    if ($a.Group -ne $b.Group) { return $true }         # 유닛 명령 / 건설 메뉴 / 구조물 명령끼리는 자유
+    return (Get-Family $a.Action) -ne (Get-Family $b.Action)   # 같은 그룹이라도 다른 메뉴(생산/연구/스킬 등)는 허용
+}
+
+# 같은 키가 '실제로 문제가 되는' 조합만 충돌로 표시
+function Get-Conflicts($bindings) {
+    $result = @{}
+    $withKey = @($bindings | Where-Object { $_.Path })
+    foreach ($a in $withKey) {
+        $list = @()
+        foreach ($b in $withKey) {
+            if ($a.Id -eq $b.Id -or $a.Path -ne $b.Path) { continue }
+            if ($a.Action -eq $b.Action) { continue }   # 같은 동작의 보조 키
+            if (Test-CanShare $a $b) { continue }
+            $list += (Get-ActionLabel $b.Action $script:Names)
+        }
+        if ($list.Count) { $result[$a.Id] = ($list -join ', ') }
+    }
+    return $result
+}
+
+# 파일 형식을 그대로 두고 해당 id 의 "path" 값만 바꿈
+function Set-PathInText([string]$text, [string]$id, [string]$newPath, [string]$file) {
+    $pat = '("id":"' + [regex]::Escape($id) + '","path":")[^"]*(")'
+    $r = [regex]$pat
+    if (-not $r.IsMatch($text)) { throw "바인딩 id 를 찾지 못했습니다 ($file): $id" }
+    return $r.Replace($text, { param($m) $m.Groups[1].Value + $newPath + $m.Groups[2].Value }, 1)
+}
+
+function Save-Bindings($bindings) {
+    $text = [IO.File]::ReadAllText($PresetFile)
+    $added = @()
+    foreach ($b in @($bindings | Where-Object { $_.Path -ne $_.OriginalPath })) {
+        if ($b.InPreset) { $text = Set-PathInText $text $b.Id $b.Path $PresetFile }
+        else {
+            # 게임이 쓰는 것과 같은 형식으로 새 항목 추가
+            $added += '{"action":"' + $b.Action + '","id":"' + $b.Id + '","path":"' + $b.Path + '","interactions":"null","processors":"null"}'
+            $b.InPreset = $true
+        }
+    }
+    if ($added.Count) {
+        $end = $text.LastIndexOf(']')
+        if ($end -lt 0) { throw '단축키 파일 형식을 알 수 없습니다.' }
+        $before = $text.Substring(0, $end).TrimEnd()
+        $sep = if ($before.EndsWith('[')) { '' } else { ',' }
+        $text = $before + $sep + ($added -join ',') + $text.Substring($end)
+    }
+    $null = $text | ConvertFrom-Json   # 저장 전에 JSON 이 깨지지 않았는지 확인
+    [IO.File]::WriteAllText($PresetFile, $text, $Utf8NoBom)
+
+    # 이번에 바꾼 키만: 예전 형식의 InputOverrides.json 에 같은 id 가 있으면 값이 엇갈리지 않도록 같이 맞춤
+    if (Test-Path $OverrideFile) {
+        $otext = [IO.File]::ReadAllText($OverrideFile)
+        $changed = $false
+        foreach ($b in @($bindings | Where-Object { $_.Path -ne $_.OriginalPath })) {
+            $pat = '("' + [regex]::Escape($b.Id) + '"\s*:\s*")[^"]*(")'
+            $r = [regex]$pat
+            if ($r.IsMatch($otext)) {
+                $p = $b.Path
+                $otext = $r.Replace($otext, { param($m) $m.Groups[1].Value + $p + $m.Groups[2].Value }, 1)
+                $changed = $true
+            }
+        }
+        if ($changed) {
+            $null = $otext | ConvertFrom-Json
+            [IO.File]::WriteAllText($OverrideFile, $otext, $Utf8NoBom)
+        }
+    }
+}
+
+# '내 단축키' 저장/재적용 (게임 메뉴에서 저장해 중복이 지워졌을 때 복구용)
+function Save-DesiredLayout($bindings) {
+    New-Item -ItemType Directory -Force -Path $BackupRoot | Out-Null
+    $map = [ordered]@{}
+    foreach ($b in $bindings) { $map[$b.Id] = $b.Path }
+    [IO.File]::WriteAllText($DesiredFile, ($map | ConvertTo-Json), $Utf8NoBom)
+}
+
+function Apply-DesiredLayout {
+    if (-not (Test-Path $DesiredFile)) { return 0 }
+    $want = [IO.File]::ReadAllText($DesiredFile) | ConvertFrom-Json
+    $bindings = @(Read-Bindings)
+    $n = 0
+    foreach ($b in $bindings) {
+        $p = $want.PSObject.Properties[$b.Id]
+        if ($p -and $p.Value -ne $b.Path) { $b.Path = $p.Value; $n++ }
+    }
+    if ($n -gt 0) { New-SettingsBackup '재적용직전_자동' | Out-Null; Save-Bindings $bindings }
+    return $n
+}
+
+function Test-GameRunning { [bool](Get-Process -Name 'DawnOfWar4' -ErrorAction SilentlyContinue) }
+
+# ---------------- 자원창 이동 패치 (BepInEx + ResourceBarMover) ----------------
+$GameExeDir = 'C:\Program Files (x86)\Steam\steamapps\common\DawnOfWar4\DawnOfWar4'
+$ModPack = Join-Path $PSScriptRoot 'mods\BepInEx_pack'
+$ModSettingsFile = Join-Path $PSScriptRoot 'DoW4_ModSettings.json'
+$ModTopLevel = @('BepInEx', 'dotnet', '.doorstop_version', 'changelog.txt', 'doorstop_config.ini', 'winhttp.dll')
+$ModCfg = Join-Path $GameExeDir 'BepInEx\config\seo.dow4.resourcebarmover.cfg'
+
+function Test-ModInstalled { (Test-Path (Join-Path $GameExeDir 'winhttp.dll')) -and (Test-Path (Join-Path $GameExeDir 'BepInEx\patchers\ResourceBarMover.dll')) }
+
+function Get-ModSettings {
+    $s = [ordered]@{ Enabled = $true; TargetPath = ''; AnchorPath = ''; OffsetX = 0; OffsetY = 6; GridEnabled = $true; GridColumns = 10; GridRowGap = 4; SideEnabled = $true }
+    if (Test-Path $ModSettingsFile) {
+        try { $j = [IO.File]::ReadAllText($ModSettingsFile, [Text.Encoding]::UTF8) | ConvertFrom-Json; foreach ($p in $j.PSObject.Properties) { $s[$p.Name] = $p.Value } } catch { }
+    }
+    return $s
+}
+
+function Save-ModSettings($s) {
+    [IO.File]::WriteAllText($ModSettingsFile, ($s | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+    if (Test-Path (Split-Path $ModCfg -Parent)) {
+        $inv = [Globalization.CultureInfo]::InvariantCulture
+        $cfg = @(
+            '## DoW4 ResourceBar Mover (런처가 작성)', '', '[Debug]', 'ClassDump = false', '',
+            '[Move]',
+            "Enabled = $(([bool]$s.Enabled).ToString().ToLower())",
+            "TargetPath = $($s.TargetPath)",
+            "AnchorPath = $($s.AnchorPath)",
+            "OffsetX = $(([double]$s.OffsetX).ToString($inv))",
+            "OffsetY = $(([double]$s.OffsetY).ToString($inv))", '',
+            '[Grid]',
+            "Enabled = $(([bool]$s.GridEnabled).ToString().ToLower())",
+            "Columns = $([int]$s.GridColumns)",
+            "RowGap = $(([double]$s.GridRowGap).ToString($inv))", '',
+            '[Side]',
+            "Enabled = $(([bool]$s.SideEnabled).ToString().ToLower())", ''
+        ) -join "`r`n"
+        [IO.File]::WriteAllText($ModCfg, $cfg, (New-Object System.Text.UTF8Encoding($false)))
+    }
+}
+
+function Install-Mod {
+    if (Test-GameRunning) { throw '게임을 종료한 뒤 설치하세요.' }
+    if (-not (Test-Path $ModPack)) { throw "패치 파일이 없습니다: $ModPack" }
+    if (-not (Test-ModInstalled)) {
+        foreach ($n in $ModTopLevel) {
+            if ((Test-Path (Join-Path $GameExeDir $n)) -and $n -ne 'BepInEx' -and $n -ne 'dotnet') { throw "게임 폴더에 같은 이름의 파일이 이미 있습니다: $n (직접 확인이 필요합니다)" }
+        }
+    }
+    Copy-Item (Join-Path $ModPack '*') $GameExeDir -Recurse -Force
+    Copy-Item (Join-Path $ModPack '.doorstop_version') $GameExeDir -Force
+    Save-ModSettings (Get-ModSettings)
+}
+
+function Remove-Mod {
+    if (Test-GameRunning) { throw '게임을 종료한 뒤 제거하세요.' }
+    foreach ($n in $ModTopLevel) {
+        $p = Join-Path $GameExeDir $n
+        if (Test-Path $p) { Remove-Item $p -Recurse -Force }
+    }
+}
+
+# ---------------- 키 이름 변환 (Windows 키 -> Unity Input System 경로) ----------------
+$KeyMap = @{
+    'Space' = 'space'; 'Tab' = 'tab'; 'Oemtilde' = 'backquote'; 'OemMinus' = 'minus'; 'Oemplus' = 'equals'
+    'OemOpenBrackets' = 'leftBracket'; 'Oem6' = 'rightBracket'; 'Oem5' = 'backslash'; 'Oem1' = 'semicolon'
+    'Oem7' = 'quote'; 'Oemcomma' = 'comma'; 'OemPeriod' = 'period'; 'OemQuestion' = 'slash'
+    'Insert' = 'insert'; 'Delete' = 'delete'; 'Home' = 'home'; 'End' = 'end'; 'PageUp' = 'pageUp'; 'Next' = 'pageDown'
+    'Up' = 'upArrow'; 'Down' = 'downArrow'; 'Left' = 'leftArrow'; 'Right' = 'rightArrow'; 'Capital' = 'capsLock'
+    'Back' = 'backspace'; 'Return' = 'enter'; 'Add' = 'numpadPlus'; 'Subtract' = 'numpadMinus'
+    'Multiply' = 'numpadMultiply'; 'Divide' = 'numpadDivide'; 'Decimal' = 'numpadPeriod'
+    'LShiftKey' = 'leftShift'; 'RShiftKey' = 'rightShift'; 'LControlKey' = 'leftCtrl'; 'RControlKey' = 'rightCtrl'
+}
+function Convert-KeyToPath([string]$k) {
+    if ($k -match '^[A-Z]$') { return "<Keyboard>/$($k.ToLower())" }
+    if ($k -match '^D([0-9])$') { return "<Keyboard>/$($Matches[1])" }
+    if ($k -match '^NumPad([0-9])$') { return "<Keyboard>/numpad$($Matches[1])" }
+    if ($k -match '^F([0-9]{1,2})$') { return "<Keyboard>/f$($Matches[1])" }
+    if ($KeyMap.ContainsKey($k)) { return "<Keyboard>/$($KeyMap[$k])" }
+    return $null
+}
+function Format-Path([string]$p) {
+    if (-not $p) { return '(없음)' }
+    $s = $p -replace '^<Keyboard>/', ''
+    if ($s.Length -eq 1) { return $s.ToUpper() }
+    return $s
+}
+
+if ($NoGui) { return }
+
+# ======================= GUI =======================
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+[System.Windows.Forms.Application]::EnableVisualStyles()
+
+$form = New-Object Windows.Forms.Form
+$form.Text = 'Dawn of War 4 런처'
+$form.Size = New-Object Drawing.Size(900, 640)
+$form.StartPosition = 'CenterScreen'
+$form.Font = New-Object Drawing.Font('맑은 고딕', 9)
+
+$tabs = New-Object Windows.Forms.TabControl
+$tabs.Dock = 'Fill'
+$form.Controls.Add($tabs)
+
+function Show-Info($msg) { [Windows.Forms.MessageBox]::Show($form, $msg, 'DoW4 런처') | Out-Null }
+function Ask-YesNo($msg) { [Windows.Forms.MessageBox]::Show($form, $msg, 'DoW4 런처', 'YesNo', 'Question') -eq 'Yes' }
+
+# ---------- 탭 1: 실행 ----------
+$tabPlay = New-Object Windows.Forms.TabPage; $tabPlay.Text = '게임 실행'
+$tabs.TabPages.Add($tabPlay)
+
+$lblInfo = New-Object Windows.Forms.Label
+$lblInfo.Location = '20,20'; $lblInfo.Size = '840,80'
+$lblInfo.Text = "설정 폴더: $SettingsDir`r`n백업 폴더: $BackupRoot`r`n`r`n게임 설치 폴더의 파일은 수정하지 않습니다. 멀티플레이에 영향을 주지 않는 로컬 키 설정만 다룹니다."
+$tabPlay.Controls.Add($lblInfo)
+
+$chkBackup = New-Object Windows.Forms.CheckBox
+$chkBackup.Location = '20,110'; $chkBackup.Size = '600,24'; $chkBackup.Checked = $true
+$chkBackup.Text = '실행 전에 현재 설정 자동 백업'
+$tabPlay.Controls.Add($chkBackup)
+
+$chkApply = New-Object Windows.Forms.CheckBox
+$chkApply.Location = '20,140'; $chkApply.Size = '700,24'; $chkApply.Checked = (Test-Path $DesiredFile)
+$chkApply.Text = "실행 전에 '내 단축키'(중복 포함) 다시 적용"
+$tabPlay.Controls.Add($chkApply)
+
+$btnPlay = New-Object Windows.Forms.Button
+$btnPlay.Location = '20,180'; $btnPlay.Size = '220,50'; $btnPlay.Text = '게임 실행 (Steam)'
+$btnPlay.Font = New-Object Drawing.Font('맑은 고딕', 11, [Drawing.FontStyle]::Bold)
+$tabPlay.Controls.Add($btnPlay)
+
+$lblPlay = New-Object Windows.Forms.Label
+$lblPlay.Location = '20,245'; $lblPlay.Size = '840,60'
+$tabPlay.Controls.Add($lblPlay)
+
+$btnPlay.Add_Click({
+    try {
+        if (Test-GameRunning) { Show-Info '게임이 이미 실행 중입니다.'; return }
+        $msg = @()
+        if ($chkBackup.Checked) { $d = New-SettingsBackup '실행전_자동'; $msg += "백업: $(Split-Path $d -Leaf)" }
+        if ($chkApply.Checked) { $n = Apply-DesiredLayout; $msg += "내 단축키 재적용: $n 개 변경" }
+        Start-Process "steam://rungameid/$AppId"
+        $lblPlay.Text = ($msg + '게임을 실행했습니다.') -join "`r`n"
+        Update-BackupList
+    } catch { Show-Info "오류: $_" }
+})
+
+# ---------- 탭 2: 백업 / 롤백 ----------
+$tabBk = New-Object Windows.Forms.TabPage; $tabBk.Text = '설정 백업 / 롤백'
+$tabs.TabPages.Add($tabBk)
+
+$lst = New-Object Windows.Forms.ListBox
+$lst.Location = '20,20'; $lst.Size = '600,500'
+$tabBk.Controls.Add($lst)
+
+function Update-BackupList {
+    $lst.Items.Clear()
+    foreach ($d in Get-SettingsBackups) { [void]$lst.Items.Add($d.Name) }
+}
+
+$y = 20
+function Add-BkButton($text) {
+    $b = New-Object Windows.Forms.Button
+    $b.Location = New-Object Drawing.Point(640, $script:y); $b.Size = '210,36'; $b.Text = $text
+    $tabBk.Controls.Add($b); $script:y += 46
+    return $b
+}
+$btnNewBk = Add-BkButton '지금 백업 만들기'
+$btnRestore = Add-BkButton '선택한 백업으로 롤백'
+$btnDelBk = Add-BkButton '선택한 백업 삭제'
+$btnOpenBk = Add-BkButton '백업 폴더 열기'
+
+$btnNewBk.Add_Click({
+    try { $d = New-SettingsBackup '수동'; Update-BackupList; Show-Info "백업했습니다.`r`n$d" } catch { Show-Info "오류: $_" }
+})
+$btnRestore.Add_Click({
+    if (-not $lst.SelectedItem) { Show-Info '롤백할 백업을 선택하세요.'; return }
+    if (Test-GameRunning) { Show-Info '게임을 종료한 뒤 롤백하세요. (실행 중이면 게임이 설정을 다시 덮어쓸 수 있습니다)'; return }
+    if (-not (Ask-YesNo "'$($lst.SelectedItem)' 상태로 되돌릴까요?`r`n현재 설정은 롤백 전에 자동으로 백업됩니다.")) { return }
+    try {
+        $s = Restore-SettingsBackup (Join-Path $BackupRoot $lst.SelectedItem)
+        Update-BackupList; Load-Grid
+        Show-Info "롤백했습니다. 이전 상태는 여기에 백업했습니다:`r`n$(Split-Path $s -Leaf)"
+    } catch { Show-Info "오류: $_" }
+})
+$btnDelBk.Add_Click({
+    if (-not $lst.SelectedItem) { return }
+    if (-not (Ask-YesNo "'$($lst.SelectedItem)' 백업을 휴지통으로 보낼까요?")) { return }
+    Add-Type -AssemblyName Microsoft.VisualBasic
+    [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory((Join-Path $BackupRoot $lst.SelectedItem), 'OnlyErrorDialogs', 'SendToRecycleBin')
+    Update-BackupList
+})
+$btnOpenBk.Add_Click({ New-Item -ItemType Directory -Force -Path $BackupRoot | Out-Null; Start-Process explorer.exe $BackupRoot })
+
+# ---------- 탭 3: 단축키 편집 ----------
+$tabKey = New-Object Windows.Forms.TabPage; $tabKey.Text = '단축키 편집 (중복 허용)'
+$tabs.TabPages.Add($tabKey)
+
+$lblKey = New-Object Windows.Forms.Label
+$lblKey.Location = '10,8'; $lblKey.Size = '860,36'
+$lblKey.Text = "유닛 명령 / 건설 메뉴 / 구조물 명령은 서로 같은 키를 써도 됩니다. 같은 그룹 안의 중복이나 카메라·UI 키와 겹치는 경우만 '충돌'로 표시합니다.`r`n행을 더블클릭하고 키를 누르면 바뀝니다. 우클릭하면 동작 이름을 바꿀 수 있습니다. 다 바꾼 뒤 '저장'을 누르세요. (게임을 끈 상태에서 저장)"
+$tabKey.Controls.Add($lblKey)
+
+$grid = New-Object Windows.Forms.DataGridView
+$grid.Location = '10,48'; $grid.Size = '860,470'
+$grid.AllowUserToAddRows = $false; $grid.AllowUserToDeleteRows = $false; $grid.ReadOnly = $true
+$grid.SelectionMode = 'FullRowSelect'; $grid.MultiSelect = $false; $grid.RowHeadersVisible = $false
+$grid.AutoSizeColumnsMode = 'Fill'
+foreach ($c in @(@('Group', '그룹', 15), @('Action', '동작', 30), @('Key', '키', 12), @('Conflict', '충돌', 28), @('Orig', '원래 이름', 18))) {
+    $col = New-Object Windows.Forms.DataGridViewTextBoxColumn
+    $col.Name = $c[0]; $col.HeaderText = $c[1]; $col.FillWeight = $c[2]
+    [void]$grid.Columns.Add($col)
+}
+$tabKey.Controls.Add($grid)
+
+$script:Bindings = @()
+$script:Dirty = $false
+
+function Refresh-Grid {
+    $script:Names = Get-ActionNames
+    $conf = Get-Conflicts $script:Bindings
+    $grid.Rows.Clear()
+    foreach ($b in $script:Bindings) {
+        $c = if ($conf.ContainsKey($b.Id)) { $conf[$b.Id] } else { '' }
+        $lbl = Get-ActionLabel $b.Action $script:Names; if ($b.Secondary) { $lbl += ' (보조 키)' }
+        $i = $grid.Rows.Add($b.GroupName, $lbl, (Format-Path $b.Path), $c, ($b.Action -split '/', 2)[1])
+        if ($c) { $grid.Rows[$i].DefaultCellStyle.BackColor = [Drawing.Color]::MistyRose }
+    }
+}
+function Load-Grid {
+    try { $script:Bindings = @(Read-Bindings); $script:Dirty = $false; Refresh-Grid }
+    catch { Show-Info "단축키 파일을 읽지 못했습니다: $_" }
+}
+
+function Read-KeyDialog([string]$title) {
+    $dlg = New-Object Windows.Forms.Form
+    $dlg.Text = '키 입력'; $dlg.Size = '380,170'; $dlg.StartPosition = 'CenterParent'
+    $dlg.FormBorderStyle = 'FixedDialog'; $dlg.KeyPreview = $true; $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false
+    $l = New-Object Windows.Forms.Label
+    $l.Dock = 'Fill'; $l.TextAlign = 'MiddleCenter'
+    $l.Text = "$title`r`n`r`n지정할 키를 누르세요.`r`nEsc: 취소   Backspace: 키 지우기"
+    $dlg.Controls.Add($l)
+    $dlg.Tag = $null
+    $dlg.Add_KeyDown({
+        param($s, $e)
+        $e.SuppressKeyPress = $true
+        $k = $e.KeyCode.ToString()
+        if ($k -eq 'Escape') { $s.Tag = $null; $s.Close(); return }
+        if ($k -eq 'Back') { $s.Tag = ''; $s.Close(); return }
+        $p = Convert-KeyToPath $k
+        if ($p) { $s.Tag = $p; $s.Close() }
+    })
+    [void]$dlg.ShowDialog($form)
+    return $dlg.Tag
+}
+
+$grid.Add_CellDoubleClick({
+    param($s, $e)
+    if ($e.RowIndex -lt 0) { return }
+    $b = $script:Bindings[$e.RowIndex]
+    $new = Read-KeyDialog "$($b.GroupName) / $(Get-ActionLabel $b.Action $script:Names)"
+    if ($null -eq $new) { return }
+    $b.Path = $new
+    $script:Dirty = $true
+    Refresh-Grid
+    $grid.Rows[$e.RowIndex].Selected = $true
+})
+
+$pnl = New-Object Windows.Forms.FlowLayoutPanel
+$pnl.Location = '10,525'; $pnl.Size = '860,45'
+$tabKey.Controls.Add($pnl)
+function Add-KeyButton($text) {
+    $b = New-Object Windows.Forms.Button; $b.Text = $text; $b.Size = '200,36'
+    $pnl.Controls.Add($b); return $b
+}
+$btnSave = Add-KeyButton '저장 (자동 백업 후)'
+$ctx = New-Object Windows.Forms.ContextMenuStrip
+$miRename = $ctx.Items.Add('이름 바꾸기')
+$miReset = $ctx.Items.Add('기본 이름으로')
+$grid.ContextMenuStrip = $ctx
+$grid.Add_CellMouseDown({
+    param($s, $e)
+    if ($e.Button -eq 'Right' -and $e.RowIndex -ge 0) { $grid.ClearSelection(); $grid.Rows[$e.RowIndex].Selected = $true; $grid.CurrentCell = $grid.Rows[$e.RowIndex].Cells[0] }
+})
+$miRename.Add_Click({
+    if (-not $grid.CurrentRow) { return }
+    $b = $script:Bindings[$grid.CurrentRow.Index]
+    Add-Type -AssemblyName Microsoft.VisualBasic
+    $cur = Get-ActionLabel $b.Action $script:Names
+    $new = [Microsoft.VisualBasic.Interaction]::InputBox("'$($b.Action)' 의 표시 이름 (게임 키 설정에는 영향 없음)", '이름 바꾸기', $cur)
+    if ($new -and $new -ne $cur) { $r = $grid.CurrentRow.Index; Save-ActionName $b.Action $new.Trim(); Refresh-Grid; $grid.Rows[$r].Selected = $true }
+})
+$miReset.Add_Click({
+    if (-not $grid.CurrentRow) { return }
+    $r = $grid.CurrentRow.Index; Save-ActionName $script:Bindings[$r].Action ''; Refresh-Grid; $grid.Rows[$r].Selected = $true
+})
+
+$btnReload = Add-KeyButton '파일에서 다시 읽기'
+$btnApply = Add-KeyButton "'내 단축키' 다시 적용"
+
+$btnSave.Add_Click({
+    if (Test-GameRunning) { Show-Info '게임을 종료한 뒤 저장하세요. (실행 중이면 게임이 파일을 다시 덮어쓸 수 있습니다)'; return }
+    try {
+        $d = New-SettingsBackup '단축키저장전_자동'
+        Save-Bindings $script:Bindings
+        Save-DesiredLayout $script:Bindings
+        $chkApply.Checked = $true
+        $script:Dirty = $false
+        Update-BackupList; Load-Grid
+        Show-Info "저장했습니다. 저장 전 상태는 '$(Split-Path $d -Leaf)' 에 백업했습니다.`r`n`r`n주의: 게임 안의 키 설정 메뉴에서 다시 저장하면 게임이 중복 키를 지울 수 있습니다. 그럴 때는 이 런처로 실행하거나 '내 단축키 다시 적용'을 누르세요."
+    } catch { Show-Info "오류: $_" }
+})
+$btnReload.Add_Click({ Load-Grid })
+$btnApply.Add_Click({
+    if (-not (Test-Path $DesiredFile)) { Show-Info "아직 저장한 '내 단축키'가 없습니다. 먼저 편집 후 저장하세요."; return }
+    if (Test-GameRunning) { Show-Info '게임을 종료한 뒤 적용하세요.'; return }
+    try { $n = Apply-DesiredLayout; Load-Grid; Update-BackupList; Show-Info "$n 개 키를 다시 적용했습니다." } catch { Show-Info "오류: $_" }
+})
+
+# ---------- 탭 4: 자원창 패치 ----------
+$tabMod = New-Object Windows.Forms.TabPage; $tabMod.Text = 'HUD 패치'
+$tabs.TabPages.Add($tabMod)
+
+$lblMod = New-Object Windows.Forms.Label
+$lblMod.Location = '20,15'; $lblMod.Size = '840,95'
+$lblMod.Text = "좌상단 자원창을 부대창 위 왼쪽으로 옮기는 화면 표시 패치입니다. (BepInEx 모드 로더 + ResourceBarMover)`r`n게임 원본 파일은 덮어쓰지 않고 파일을 추가만 하며, '제거'를 누르면 추가한 파일을 모두 지웁니다.`r`n주의: 멀티플레이 파일 검사에 걸리지 않는다고 보장할 수 없습니다. 게임 업데이트 후 문제가 생기면 먼저 제거하세요."
+$tabMod.Controls.Add($lblMod)
+
+$lblModState = New-Object Windows.Forms.Label
+$lblModState.Location = '20,115'; $lblModState.Size = '840,24'
+$lblModState.Font = New-Object Drawing.Font('맑은 고딕', 10, [Drawing.FontStyle]::Bold)
+$tabMod.Controls.Add($lblModState)
+
+function Update-ModState { $lblModState.Text = if (Test-ModInstalled) { '상태: 설치됨' } else { '상태: 설치 안 됨' } }
+
+$btnModInstall = New-Object Windows.Forms.Button; $btnModInstall.Location = '20,145'; $btnModInstall.Size = '200,36'; $btnModInstall.Text = '패치 설치'
+$btnModRemove = New-Object Windows.Forms.Button; $btnModRemove.Location = '230,145'; $btnModRemove.Size = '200,36'; $btnModRemove.Text = '패치 제거 (원래대로)'
+$tabMod.Controls.AddRange(@($btnModInstall, $btnModRemove))
+
+$ms = Get-ModSettings
+$modFields = @{}
+$yy = 200
+foreach ($f in @(@('TargetPath', '자원창 오브젝트 경로'), @('AnchorPath', '부대창 오브젝트 경로'), @('OffsetX', '가로 보정(픽셀, +오른쪽)'), @('OffsetY', '세로 보정(픽셀, +위쪽)'))) {
+    $l = New-Object Windows.Forms.Label; $l.Location = New-Object Drawing.Point(20, ($yy + 3)); $l.Size = '190,22'; $l.Text = $f[1]
+    $tb = New-Object Windows.Forms.TextBox; $tb.Location = New-Object Drawing.Point(215, $yy); $tb.Size = '640,24'; $tb.Text = [string]$ms[$f[0]]
+    $tabMod.Controls.AddRange(@($l, $tb)); $modFields[$f[0]] = $tb; $yy += 32
+}
+$chkModOn = New-Object Windows.Forms.CheckBox; $chkModOn.Location = New-Object Drawing.Point(20, $yy); $chkModOn.Size = '300,24'; $chkModOn.Text = '자원창 이동 켜기'; $chkModOn.Checked = [bool]$ms.Enabled
+$btnModSave = New-Object Windows.Forms.Button; $btnModSave.Location = New-Object Drawing.Point(20, ($yy + 32)); $btnModSave.Size = '200,36'; $btnModSave.Text = '설정 저장'
+$lblModHint = New-Object Windows.Forms.Label; $lblModHint.Location = New-Object Drawing.Point(230, ($yy + 38)); $lblModHint.Size = '630,40'
+$lblModHint.Text = '게임이 켜져 있어도 몇 초 안에 반영됩니다. 게임 중 Ctrl+F10: UI 구조를 BepInEx\ui_dump.txt 에 저장'
+$chkGrid = New-Object Windows.Forms.CheckBox; $chkGrid.Location = New-Object Drawing.Point(330, $yy); $chkGrid.Size = '260,24'; $chkGrid.Text = '부대창 2행 10열 배치 켜기'; $chkGrid.Checked = [bool]$ms.GridEnabled
+$chkSide = New-Object Windows.Forms.CheckBox; $chkSide.Location = New-Object Drawing.Point(600, $yy); $chkSide.Size = '280,24'; $chkSide.Text = '선택 정보창을 부대창 옆에'; $chkSide.Checked = [bool]$ms.SideEnabled
+$tabMod.Controls.AddRange(@($chkModOn, $chkGrid, $chkSide, $btnModSave, $lblModHint))
+
+function Read-ModForm {
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $s = Get-ModSettings
+    $s.Enabled = $chkModOn.Checked
+    $s.GridEnabled = $chkGrid.Checked
+    $s.SideEnabled = $chkSide.Checked
+    $s.TargetPath = $modFields['TargetPath'].Text.Trim()
+    $s.AnchorPath = $modFields['AnchorPath'].Text.Trim()
+    $s.OffsetX = [double]::Parse($modFields['OffsetX'].Text.Trim(), $inv)
+    $s.OffsetY = [double]::Parse($modFields['OffsetY'].Text.Trim(), $inv)
+    return $s
+}
+
+$btnModInstall.Add_Click({
+    if (-not (Ask-YesNo "게임 폴더에 BepInEx 모드 로더와 자원창 패치를 설치할까요?`r`n멀티플레이 파일 검사에 걸리지 않는다고 보장할 수 없습니다.")) { return }
+    try { Save-ModSettings (Read-ModForm); Install-Mod; Update-ModState; Show-Info '설치했습니다. 게임을 실행하면 적용됩니다.' } catch { Show-Info "오류: $_" }
+})
+$btnModRemove.Add_Click({
+    if (-not (Ask-YesNo '게임 폴더에서 패치 파일(BepInEx, dotnet, winhttp.dll 등)을 모두 지울까요?')) { return }
+    try { Remove-Mod; Update-ModState; Show-Info '제거했습니다. 게임이 원래 상태로 실행됩니다.' } catch { Show-Info "오류: $_" }
+})
+$btnModSave.Add_Click({
+    try { Save-ModSettings (Read-ModForm); Show-Info '저장했습니다.' } catch { Show-Info "오류: $_" }
+})
+Update-ModState
+
+$form.Add_FormClosing({
+    param($s, $e)
+    if ($script:Dirty -and -not (Ask-YesNo '저장하지 않은 단축키 변경이 있습니다. 그냥 닫을까요?')) { $e.Cancel = $true }
+})
+
+Update-BackupList
+Load-Grid
+$tabs.SelectedIndex = $StartTab
+[void]$form.ShowDialog()

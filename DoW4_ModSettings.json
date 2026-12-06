@@ -1,0 +1,11 @@
+{
+    "Enabled":  true,
+    "TargetPath":  "WindowContainer/InGameHud/InGameHud/ResourceBar/Container/Resources",
+    "AnchorPath":  "WindowContainer/InGameHud/InGameHud/UnitBar/UIArt_UnitBarFrameContainer",
+    "OffsetX":  10,
+    "OffsetY":  0,
+    "GridEnabled":  true,
+    "GridColumns":  10,
+    "GridRowGap":  4,
+    "SideEnabled":  true
+}
