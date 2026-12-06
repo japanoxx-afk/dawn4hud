@@ -514,7 +514,7 @@ namespace DoW4ResourceBarMover
         static IntPtr _t, _mods, _strat, _fBuild, _uBuild, _prod, _agS, _agN, _info, _noo, _tip;
         static readonly List<IntPtr> _art = new();      // 배경 그림들
         static readonly List<float[]> _artInset = new(); // ECM 사각형 대비 여백(좌,하,우,상)
-        static bool _wasSel, _factionBuildSeen, _touched, _fbMoved, _sel, _selCand; static int _selN;
+        static bool _wasSel, _factionBuildSeen, _touched, _fbMoved, _sel, _selCand, _lastRaw; static int _selN, _rawFlips;
         static int _errLogged;
         internal static bool UnitBuildExpanded { get { if (!UnitBuildOpen) return false; var oc = U.FindChild(_uBuild, "BuildOptionContainer"); if (oc == IntPtr.Zero) return true; if (!U.ActiveInHierarchy(oc)) return false; var c = U.WorldCorners(oc); return c != null && c[2].y - c[0].y > 10 && Math.Abs(U.GetVec3(oc, "get_localScale").y) > 0.1f && Alpha(oc) > 0.5f; } }
         internal static V3[] UnitBuildRect() => _uBuild == IntPtr.Zero ? null : U.WorldCorners(_uBuild);
@@ -589,13 +589,16 @@ namespace DoW4ResourceBarMover
             if (!U.Alive(_t)) { _t = IntPtr.Zero; return; }
             if (!U.ActiveInHierarchy(_t)) return;
 
-            bool raw = Visible(_prod) || Visible(_agS) || (_agN != IntPtr.Zero && U.ActiveInHierarchy(_agN));
-            // 전환 중 투명도가 오가며 상태가 왔다갔다 하지 않도록 3프레임 연속일 때만 바꿈
-            if (raw != _selCand) { _selCand = raw; _selN = 0; } else if (_selN < 3) _selN++;
-            if (_selN >= 3) _sel = raw;
+            bool vp = Visible(_prod), va = Visible(_agS), vn = _agN != IntPtr.Zero && U.ActiveInHierarchy(_agN);
+            bool raw = vp || va || vn;
+            // 전환 중 투명도가 오가며 상태가 왔다갔다 하지 않도록: 선택은 3프레임, 해제는 20프레임 연속일 때만 바꿈
+            if (raw != _selCand) { _selCand = raw; _selN = 0; } else if (_selN < 100) _selN++;
+            if (_selN >= (raw ? 3 : 20)) _sel = raw;
+            if (raw != _lastRaw) { _lastRaw = raw; _rawFlips++; }
+            if (frame % 600 == 0) { if (_rawFlips > 6) Plugin.L.LogWarning($"진단: 선택 신호가 10초에 {_rawFlips}번 바뀜 (prod={vp} agS={va} agN={vn} fb={Visible(_fBuild)})"); _rawFlips = 0; }
             bool sel = _sel;
             if (!sel && Visible(_fBuild) && !_fbMoved) _factionBuildSeen = true;
-            if (sel != _wasSel) { _wasSel = sel; Plugin.L.LogInfo("정보창 " + (sel ? "선택 -> 부대창 옆 두 칸, 건설 메뉴는 우하단" : "선택 해제 -> 원래 자리")); }
+            if (sel != _wasSel) { _wasSel = sel; Plugin.L.LogInfo($"[f{frame}] 정보창 " + (sel ? "선택 -> 부대창 옆 두 칸, 건설 메뉴는 우하단" : "선택 해제 -> 원래 자리")); }
 
             var ec = U.WorldCorners(_t);
             var mc = _mods == IntPtr.Zero ? null : U.WorldCorners(_mods);
