@@ -28,7 +28,7 @@ namespace DoW4ResourceBarMover
         internal static ConfigEntry<bool> GridEnabled;
         internal static ConfigEntry<int> GridColumns;
         internal static ConfigEntry<float> GridRowGap, GridShiftX;
-        internal static ConfigEntry<bool> SideEnabled, BuildKeyPriority;
+        internal static ConfigEntry<bool> SideEnabled, BuildKeyPriority, AutoCollapse;
         internal static ConfigEntry<string> SidePath;
         internal static ConfigEntry<float> SideGap;
         internal static ConfigFile Cfg;
@@ -50,6 +50,7 @@ namespace DoW4ResourceBarMover
             GridShiftX = Config.Bind("Grid", "ShiftX", -80f, "부대창 전체를 가로로 이동(1440p 기준 픽셀, -왼쪽)");
             SideEnabled = Config.Bind("Side", "Enabled", true, "유닛/건물 정보창을 부대창 오른쪽 옆에 표시");
             SidePath = Config.Bind("Side", "Path", "WindowContainer/InGameHud/InGameHud/EntityContextMenu", "정보창 오브젝트 경로");
+            AutoCollapse = Config.Bind("Keys", "AutoCollapseBuildMenu", true, "일꾼 건설 메뉴를 배치/취소 후 자동으로 접음");
             BuildKeyPriority = Config.Bind("Keys", "BuildMenuPriority", true, "B 건설 메뉴가 열려 있을 때 건설 단축키와 겹치는 유닛 명령 단축키를 잠시 끔");
             SideGap = Config.Bind("Side", "Gap", 8f, "부대창과 정보창 사이 간격(픽셀)");
             var th = new Thread(Boot) { IsBackground = true, Name = "ResourceBarMover" };
@@ -120,6 +121,7 @@ namespace DoW4ResourceBarMover
                 Safe("정보창", () => SidePanel.Tick(_frame));
                 if (Plugin.Enabled.Value) Safe("자원창", () => Mover.Tick(_frame));
                 Safe("건설키", () => BuildKeys.Tick(_frame));
+                Safe("메뉴접기", () => BuildMenuAuto.Tick(_frame));
                 Diag.Report(_frame);
             }
             catch (Exception e)
@@ -515,6 +517,7 @@ namespace DoW4ResourceBarMover
         static bool _wasSel, _factionBuildSeen, _touched, _fbMoved, _sel, _selCand; static int _selN;
         static int _errLogged;
         internal static bool UnitBuildExpanded { get { if (!UnitBuildOpen) return false; var oc = U.FindChild(_uBuild, "BuildOptionContainer"); if (oc == IntPtr.Zero) return true; if (!U.ActiveInHierarchy(oc)) return false; var c = U.WorldCorners(oc); return c != null && c[2].y - c[0].y > 10 && Math.Abs(U.GetVec3(oc, "get_localScale").y) > 0.1f && Alpha(oc) > 0.5f; } }
+        internal static V3[] UnitBuildRect() => _uBuild == IntPtr.Zero ? null : U.WorldCorners(_uBuild);
         internal static bool UnitBuildOpen => _t != IntPtr.Zero && _uBuild != IntPtr.Zero && U.Alive(_uBuild) && U.ActiveInHierarchy(_uBuild);
         internal static void Reset() { _t = IntPtr.Zero; _factionBuildSeen = false; _touched = false; _art.Clear(); _artInset.Clear(); }
 
@@ -737,6 +740,9 @@ namespace DoW4ResourceBarMover
                     if (v.action.StartsWith("InGameCommandsBuilding/") && orderKeys.Contains(v.path)) bc.Add(v.action);
                 }
                 _orderConf.Clear(); _orderConf.AddRange(oc); _buildConf.Clear(); _buildConf.AddRange(bc);
+                var bpaths = new List<string>(); string toggle = "<Keyboard>/b";
+                foreach (var v in eff.Values) { if (v.action.StartsWith("InGameCommandsBuilding/")) bpaths.Add(v.path); if (v.action == "Gameplay/OpenBuildMenu" && v.path.StartsWith("<Keyboard>")) toggle = v.path; }
+                BuildMenuAuto.SetKeys(bpaths, toggle);
                 Plugin.L.LogInfo($"겹치는 단축키: 유닛 명령 [{string.Join(", ", _orderConf)}] / 건설 [{string.Join(", ", _buildConf)}]");
             }
             catch (Exception e) { Plugin.L.LogWarning("단축키 파일 읽기 실패: " + e.Message); }
@@ -786,6 +792,105 @@ namespace DoW4ResourceBarMover
             var r = new IntPtr[n];
             for (int i = 0; i < n; i++) r[i] = Il2Cpp.ArrayGet(arr, i);
             return r;
+        }
+    }
+
+    // 일꾼 건설 메뉴는 늘 접힌 상태로 유지:
+    //  - 일꾼을 새로 골랐는데 펼쳐져 있으면 접음
+    //  - B로 펼친 뒤 건설 단축키(또는 메뉴 버튼 클릭)로 배치를 시작하고,
+    //    지형을 클릭해 배치하거나(Shift 누른 연속 배치는 제외) 우클릭/ESC로 취소하면 다시 접음
+    // 접을 때는 게임의 '건설 메뉴 열기' 키(기본 B)를 한 번 눌러 게임 자체 동작으로 접음
+    static unsafe class BuildMenuAuto
+    {
+        [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
+        [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+        [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
+        [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr h, ref POINT p);
+        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+        [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
+
+        static bool _wasOpen, _placing, _lDown, _rDown, _escDown;
+        static int _collapseAt = -1, _sentAt = -1000, _tries;
+        static readonly HashSet<int> _buildVk = new();
+        static int _toggleVk = 0x42; // B
+        static readonly Dictionary<int, bool> _prev = new();
+
+        public static void SetKeys(IEnumerable<string> buildPaths, string togglePath)
+        {
+            _buildVk.Clear();
+            foreach (var p in buildPaths) { var v = Vk(p); if (v != 0) _buildVk.Add(v); }
+            var tv = Vk(togglePath); if (tv != 0) _toggleVk = tv;
+        }
+        static int Vk(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !path.StartsWith("<Keyboard>/")) return 0;
+            var k = path.Substring(11).ToLowerInvariant();
+            if (k.Length == 1 && k[0] >= 'a' && k[0] <= 'z') return char.ToUpperInvariant(k[0]);
+            if (k.Length == 1 && k[0] >= '0' && k[0] <= '9') return k[0];
+            if (k.Length >= 2 && k[0] == 'f' && int.TryParse(k.Substring(1), out var n) && n >= 1 && n <= 12) return 0x70 + n - 1;
+            return 0;
+        }
+        static bool Down(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
+        static bool Pressed(int vk) { bool d = Down(vk); _prev.TryGetValue(vk, out var was); _prev[vk] = d; return d && !was; }
+        static bool Focused()
+        {
+            var h = GetForegroundWindow(); GetWindowThreadProcessId(h, out var pid);
+            return pid == (uint)Environment.ProcessId;
+        }
+        static bool MouseOver(V3[] c)
+        {
+            if (c == null || !GetCursorPos(out var p)) return false;
+            var h = GetForegroundWindow(); ScreenToClient(h, ref p);
+            float x = p.X, y = U.ScreenH() - p.Y;
+            return x >= c[0].x && x <= c[2].x && y >= c[0].y && y <= c[2].y;
+        }
+
+        public static void Tick(int frame)
+        {
+            if (!Plugin.AutoCollapse.Value) return;
+            bool open = SidePanel.UnitBuildOpen;
+            bool expanded = open && SidePanel.UnitBuildExpanded;
+            if (!open) { _wasOpen = false; _placing = false; _collapseAt = -1; return; }
+            if (!_wasOpen) { _wasOpen = true; if (expanded) Schedule(frame, 2, "일꾼 선택"); }
+            if (!Focused()) return;
+
+            bool l = Down(0x01), r = Down(0x02), esc = Down(0x1B);
+            bool lClick = l && !_lDown, rClick = r && !_rDown, escHit = esc && !_escDown;
+            _lDown = l; _rDown = r; _escDown = esc;
+            var bc = SidePanel.UnitBuildRect();
+
+            if (expanded)
+            {
+                foreach (var vk in _buildVk) if (Pressed(vk)) { _placing = true; }
+                if (lClick && MouseOver(bc)) _placing = true;                 // 메뉴 버튼 클릭으로 배치 시작
+                else if (_placing && lClick && !Down(0x10)) { _placing = false; Schedule(frame, 6, "배치"); }
+                if (_placing && (rClick || escHit)) { _placing = false; Schedule(frame, 6, "취소"); }
+            }
+            else { _placing = false; foreach (var vk in _buildVk) Pressed(vk); }
+
+            if (_collapseAt >= 0 && frame >= _collapseAt)
+            {
+                _collapseAt = -1;
+                if (SidePanel.UnitBuildOpen && SidePanel.UnitBuildExpanded && frame - _sentAt > 20)
+                {
+                    _sentAt = frame;
+                    keybd_event((byte)_toggleVk, 0, 0, UIntPtr.Zero);
+                    keybd_event((byte)_toggleVk, 0, 2, UIntPtr.Zero);
+                    _tries++;
+                }
+            }
+            // 접기 키를 보냈는데 여전히 펼쳐져 있으면 한 번 더(최대 2번)
+            if (_sentAt > 0 && frame - _sentAt == 30)
+            {
+                if (SidePanel.UnitBuildExpanded && _tries < 2) Schedule(frame, 1, "재시도");
+                else _tries = 0;
+            }
+        }
+        static void Schedule(int frame, int delay, string why)
+        {
+            _collapseAt = frame + delay;
+            Plugin.L.LogInfo("건설 메뉴 자동 접기 예정: " + why);
         }
     }
 
