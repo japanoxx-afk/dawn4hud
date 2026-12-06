@@ -511,6 +511,7 @@ namespace DoW4ResourceBarMover
         static readonly List<float[]> _artInset = new(); // ECM 사각형 대비 여백(좌,하,우,상)
         static bool _wasSel, _factionBuildSeen, _touched, _fbMoved;
         static int _errLogged;
+        internal static bool UnitBuildExpanded { get { if (!UnitBuildOpen) return false; var oc = U.FindChild(_uBuild, "BuildOptionContainer"); if (oc == IntPtr.Zero) return true; if (!U.ActiveInHierarchy(oc)) return false; var c = U.WorldCorners(oc); return c != null && c[2].y - c[0].y > 10 && Math.Abs(U.GetVec3(oc, "get_localScale").y) > 0.1f && Alpha(oc) > 0.5f; } }
         internal static bool UnitBuildOpen => _t != IntPtr.Zero && _uBuild != IntPtr.Zero && U.Alive(_uBuild) && U.ActiveInHierarchy(_uBuild);
         internal static void Reset() { _t = IntPtr.Zero; _factionBuildSeen = false; _touched = false; _art.Clear(); _artInset.Clear(); }
 
@@ -667,16 +668,18 @@ namespace DoW4ResourceBarMover
             var q = U.GetVec3(_strat, "get_position"); q.x += dx; q.y += dy; U.SetVec3(_strat, "set_position", q);
         }
     }
-    // B 건설 메뉴(일꾼의 BuildModule)가 열려 있는 동안, 건설 단축키와 같은 키를 쓰는 유닛 명령(예: 공격이동 A)을 잠시 꺼서
-    // 건설 단축키가 우선 적용되게 함. 내 컴퓨터의 입력 처리만 바꾸며 게임 데이터나 네트워크는 건드리지 않음
+    // 일꾼(오크·메카니쿠스 등)을 골라 BuildModule 이 있을 때, 유닛 명령과 건설 단축키가 같은 키면:
+    //  - 건설 메뉴를 펼친 상태(B): 건설 단축키 우선 -> 겹치는 유닛 명령을 잠시 끔
+    //  - 접힌 상태: 유닛 명령(공격이동 등) 우선 -> 겹치는 건설 단축키를 잠시 끔
+    // 일꾼이 아니면 아무것도 끄지 않음(원래 동작). 내 컴퓨터의 입력 처리만 바꾸며 게임 데이터나 네트워크는 건드리지 않음
     static unsafe class BuildKeys
     {
-        static readonly List<string> _conflicts = new();   // 꺼야 할 유닛 명령 동작 이름
+        static readonly List<string> _orderConf = new(), _buildConf = new();
         static DateTime _defT, _cusT;
         static readonly List<IntPtr> _disabled = new();
         static IntPtr[] _assets = Array.Empty<IntPtr>();
         static int _assetFrame = -100000;
-        static bool _active;
+        static int _state;   // 0: 원래대로, 1: 유닛 명령 끔(건설 우선), 2: 건설 끔(명령 우선)
 
         static string DefaultsPath => Path.Combine(Paths.ConfigPath, "DoW4_DefaultBindings.json");
         static string CustomPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "DawnOfWar4", "HotkeyPreset_Custom.json");
@@ -703,11 +706,21 @@ namespace DoW4ResourceBarMover
                 Read(DefaultsPath);
                 if (File.Exists(CustomPath)) Read(CustomPath);
                 var buildKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var v in eff.Values) if (v.action.StartsWith("InGameCommandsBuilding/") && v.path.StartsWith("<Keyboard>")) buildKeys.Add(v.path);
-                var conf = new HashSet<string>();
-                foreach (var v in eff.Values) if (v.action.StartsWith("InGameCommands/") && buildKeys.Contains(v.path)) conf.Add(v.action);
-                _conflicts.Clear(); _conflicts.AddRange(conf);
-                Plugin.L.LogInfo("건설 메뉴 우선 단축키: 겹치는 유닛 명령 " + (_conflicts.Count == 0 ? "없음" : string.Join(", ", _conflicts)));
+                var orderKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var v in eff.Values)
+                {
+                    if (!v.path.StartsWith("<Keyboard>")) continue;
+                    if (v.action.StartsWith("InGameCommandsBuilding/")) buildKeys.Add(v.path);
+                    else if (v.action.StartsWith("InGameCommands/")) orderKeys.Add(v.path);
+                }
+                var oc = new HashSet<string>(); var bc = new HashSet<string>();
+                foreach (var v in eff.Values)
+                {
+                    if (v.action.StartsWith("InGameCommands/") && buildKeys.Contains(v.path)) oc.Add(v.action);
+                    if (v.action.StartsWith("InGameCommandsBuilding/") && orderKeys.Contains(v.path)) bc.Add(v.action);
+                }
+                _orderConf.Clear(); _orderConf.AddRange(oc); _buildConf.Clear(); _buildConf.AddRange(bc);
+                Plugin.L.LogInfo($"겹치는 단축키: 유닛 명령 [{string.Join(", ", _orderConf)}] / 건설 [{string.Join(", ", _buildConf)}]");
             }
             catch (Exception e) { Plugin.L.LogWarning("단축키 파일 읽기 실패: " + e.Message); }
         }
@@ -715,35 +728,40 @@ namespace DoW4ResourceBarMover
         public static void Tick(int frame)
         {
             if (frame % 120 == 1) LoadIfChanged();
-            bool want = Plugin.BuildKeyPriority.Value && SidePanel.UnitBuildOpen;
-            if (want && _conflicts.Count > 0)
+            int want = 0;
+            if (Plugin.BuildKeyPriority.Value && SidePanel.UnitBuildOpen) want = SidePanel.UnitBuildExpanded ? 1 : 2;
+            if (want != _state)
             {
-                if (frame - _assetFrame > 600 || _assets.Length == 0) { _assetFrame = frame; _assets = FindAssets(); }
-                if (!_active) { _active = true; Plugin.L.LogInfo("B 건설 메뉴 열림: " + string.Join(", ", _conflicts) + " 잠시 끔"); }
-                foreach (var asset in _assets)
-                {
-                    if (!U.Alive(asset)) continue;
-                    foreach (var name in _conflicts)
-                    {
-                        var act = U.FindAction(asset, name);
-                        if (act == IntPtr.Zero || !U.ActionEnabled(act)) continue;
-                        U.ActionCall(act, "Disable");
-                        if (!_disabled.Contains(act)) _disabled.Add(act);
-                    }
-                }
+                Restore();
+                _state = want;
+                if (want != 0) Plugin.L.LogInfo(want == 1 ? "건설 메뉴 펼침: 건설 단축키 우선" : "건설 메뉴 접힘: 유닛 명령 우선");
+                else Plugin.L.LogInfo("일꾼 선택 해제: 단축키 원래대로");
             }
-            else if (_active)
+            if (_state == 0) return;
+            var list = _state == 1 ? _orderConf : _buildConf;
+            if (list.Count == 0) return;
+            if (frame - _assetFrame > 600 || _assets.Length == 0) { _assetFrame = frame; _assets = FindAssets(); }
+            foreach (var asset in _assets)
             {
-                _active = false;
-                foreach (var act in _disabled)
+                if (!U.Alive(asset)) continue;
+                foreach (var name in list)
                 {
-                    try { var map = U.ActionMap(act); if (map == IntPtr.Zero || U.MapEnabled(map)) U.ActionCall(act, "Enable"); } catch { }
+                    var act = U.FindAction(asset, name);
+                    if (act == IntPtr.Zero || !U.ActionEnabled(act)) continue;
+                    U.ActionCall(act, "Disable");
+                    if (!_disabled.Contains(act)) _disabled.Add(act);
                 }
-                _disabled.Clear();
-                Plugin.L.LogInfo("B 건설 메뉴 닫힘: 유닛 명령 단축키 복구");
             }
         }
 
+        static void Restore()
+        {
+            foreach (var act in _disabled)
+            {
+                try { var map = U.ActionMap(act); if (map == IntPtr.Zero || U.MapEnabled(map)) U.ActionCall(act, "Enable"); } catch { }
+            }
+            _disabled.Clear();
+        }
         static IntPtr[] FindAssets()
         {
             var arr = U.FindAllAssets("UnityEngine.InputSystem", "InputActionAsset");
