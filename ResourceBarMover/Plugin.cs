@@ -344,7 +344,7 @@ namespace DoW4ResourceBarMover
                 if (c == null) continue;
                 float dx = wantX - c[0].x, dy = wantY - c[0].y;
                 if (Math.Abs(dx) < 0.3f && Math.Abs(dy) < 0.3f) continue;
-                var p = U.GetVec3(_slots[i], "get_position");
+                Diag.Hit("위치:부대칸"); var p = U.GetVec3(_slots[i], "get_position");
                 p.x += dx; p.y += dy;
                 U.SetVec3(_slots[i], "set_position", p);
             }
@@ -562,7 +562,7 @@ namespace DoW4ResourceBarMover
             if (c == null) return;
             float dx = left - c[0].x, dy = bottom - c[0].y;
             if (Math.Abs(dx) < 0.3f && Math.Abs(dy) < 0.3f) return;
-            var q = U.GetVec3(tr, "get_position"); q.x += dx; q.y += dy; U.SetVec3(tr, "set_position", q);
+            Diag.Hit("위치:" + U.Name(tr)); var q = U.GetVec3(tr, "get_position"); q.x += dx; q.y += dy; U.SetVec3(tr, "set_position", q);
         }
         static void Fit(float l, float b, float r, float top)
         {
@@ -685,7 +685,7 @@ namespace DoW4ResourceBarMover
             if (s == null) return;
             float dx = right - s[2].x, dy = bottom - s[0].y;
             if (Math.Abs(dx) < 0.3f && Math.Abs(dy) < 0.3f) return;
-            var q = U.GetVec3(_strat, "get_position"); q.x += dx; q.y += dy; U.SetVec3(_strat, "set_position", q);
+            Diag.Hit("위치:스트라타젬"); var q = U.GetVec3(_strat, "get_position"); q.x += dx; q.y += dy; U.SetVec3(_strat, "set_position", q);
         }
     }
     // 일꾼(오크·메카니쿠스 등)을 골라 BuildModule 이 있을 때, 유닛 명령과 건설 단축키가 같은 키면:
@@ -902,7 +902,7 @@ namespace DoW4ResourceBarMover
         public static void Report(int frame)
         {
             if (frame % 600 != 0) return;
-            foreach (var kv in _n) if (kv.Value > 60) Plugin.L.LogWarning($"진단: {kv.Key} 를 10초에 {kv.Value}번 다시 맞춤 (깜빡임 원인 가능)");
+            foreach (var kv in _n) if (kv.Value > 30) Plugin.L.LogWarning($"진단: {kv.Key} 를 10초에 {kv.Value}번 다시 맞춤 (깜빡임 원인 가능)");
             _n.Clear();
         }
     }
@@ -1120,7 +1120,7 @@ namespace DoW4ResourceBarMover
             if (c == null) return;
             float dx = left - c[0].x, dy = bottom - c[0].y;
             if (Math.Abs(dx) < 0.3f && Math.Abs(dy) < 0.3f) return;
-            var q = GetVec3(tr, "get_position"); q.x += dx; q.y += dy; SetVec3(tr, "set_position", q);
+            Diag.Hit("위치:" + Name(tr)); var q = GetVec3(tr, "get_position"); q.x += dx; q.y += dy; SetVec3(tr, "set_position", q);
         }
         public static void ShowCanvasGroup(IntPtr cg)
         {
