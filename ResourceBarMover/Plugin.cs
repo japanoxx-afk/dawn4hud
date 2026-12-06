@@ -434,6 +434,7 @@ namespace DoW4ResourceBarMover
             }
         }
 
+        internal static void ResizeRect(IntPtr rt, float x, float y, float w, float h) => Resize(rt, x, y, w, h);
         static void Resize(IntPtr rt, float x, float y, float wantW, float wantH)
         {
             var c = U.WorldCorners(rt);
@@ -483,14 +484,19 @@ namespace DoW4ResourceBarMover
 
     // 우하단 창(EntityContextMenu) 정리
     //  - 아무것도 선택 안 함: 원래 자리 그대로
-    //  - 유닛/건물 선택: 창 전체(정보·생산·명령)를 부대창 오른쪽 옆으로 옮기고,
-    //    건설 메뉴(FactionBuildModule, 오크는 일꾼의 BuildModule)만 우하단 원래 자리에 꺼내 계속 보여 줌
+    //  - 유닛/건물 선택: 정보·명령·생산 창을 부대창 오른쪽에 두 칸으로 나란히 배치
+    //      왼쪽 칸: (누스피어 막대) 유닛 정보, 건물 명령 / 오른쪽 칸: 유닛 명령+워기어, 생산, 연구 등
+    //    창 배경 그림은 이 두 칸을 감싸도록 옮기고 크기를 맞춤
+    //  - 건설 메뉴(일꾼 B 메뉴 BuildModule 우선, 없으면 진영 건설 메뉴)는 우하단에 계속 표시, 나머지 건설 창은 숨김
     //  - 스트라타젬(F1~F3)은 항상 우하단 건설 메뉴 위
     static unsafe class SidePanel
     {
-        static IntPtr _t, _mods, _strat, _fBuild, _uBuild, _prod, _agS, _agN;
-        static V3 _native, _lastSet; static bool _has, _applied, _wasSel, _factionBuildSeen;
-        internal static void Reset() { _t = IntPtr.Zero; _has = _applied = false; _factionBuildSeen = false; }
+        static IntPtr _t, _mods, _strat, _fBuild, _uBuild, _prod, _agS, _agN, _info, _noo;
+        static readonly List<IntPtr> _art = new();      // 배경 그림들
+        static readonly List<float[]> _artInset = new(); // ECM 사각형 대비 여백(좌,하,우,상)
+        static bool _wasSel, _factionBuildSeen, _touched, _fbMoved;
+        static int _errLogged;
+        internal static void Reset() { _t = IntPtr.Zero; _factionBuildSeen = false; _touched = false; _art.Clear(); _artInset.Clear(); }
 
         static float Alpha(IntPtr tr)
         {
@@ -499,6 +505,51 @@ namespace DoW4ResourceBarMover
             return cg == IntPtr.Zero ? 1 : U.CanvasAlpha(cg);
         }
         static bool Visible(IntPtr tr) => tr != IntPtr.Zero && U.ActiveInHierarchy(tr) && Alpha(tr) > 0.5f;
+        static void Hide(IntPtr tr) { var cg = tr == IntPtr.Zero ? IntPtr.Zero : U.GetComponent(tr, "UnityEngine", "CanvasGroup"); if (cg != IntPtr.Zero) U.HideCanvasGroup(cg); }
+
+        static void Find(IntPtr f)
+        {
+            _t = f; _factionBuildSeen = false; _touched = false; _fbMoved = false; _art.Clear(); _artInset.Clear();
+            if (f == IntPtr.Zero) return;
+            _mods = U.FindChild(f, "Modules");
+            _strat = U.FindChild(f, "StrategemActionGridModule");
+            _fBuild = U.FindChild(f, "Modules/FactionBuildModule");
+            _uBuild = U.FindChild(f, "Modules/BuildModule");
+            _prod = U.FindChild(f, "Modules/ProductionModule");
+            _agS = U.FindChild(f, "Modules/ActionGridModule_Variant_Structures");
+            _agN = U.FindChild(f, "Modules/NewActionGrid");
+            _info = U.FindChild(f, "Modules/EntityInfoModule");
+            _noo = U.FindChild(f, "Modules/NoosphereNetworkProgressModuleNew");
+            var ec = U.WorldCorners(f);
+            foreach (var n in new[] { "UIArt_FrameBGContainer", "UIArt_FrameContainer", "FrameDeco" })
+            {
+                var a = U.FindChild(f, n);
+                var ac = a == IntPtr.Zero ? null : U.WorldCorners(a);
+                if (ac == null || ec == null) continue;
+                _art.Add(a);
+                _artInset.Add(new[] { ac[0].x - ec[0].x, ac[0].y - ec[0].y, ec[2].x - ac[2].x, ec[2].y - ac[2].y });
+            }
+            Plugin.L.LogInfo($"정보창 찾음: {U.PathOf(f)} 건설={_fBuild != IntPtr.Zero}/{_uBuild != IntPtr.Zero} 스트라타젬={_strat != IntPtr.Zero} 배경={_art.Count}");
+        }
+
+        static void MoveTo(IntPtr tr, float left, float bottom)
+        {
+            var c = U.WorldCorners(tr);
+            if (c == null) return;
+            float dx = left - c[0].x, dy = bottom - c[0].y;
+            if (Math.Abs(dx) < 0.3f && Math.Abs(dy) < 0.3f) return;
+            var q = U.GetVec3(tr, "get_position"); q.x += dx; q.y += dy; U.SetVec3(tr, "set_position", q);
+        }
+        static void Fit(float l, float b, float r, float top)
+        {
+            for (int i = 0; i < _art.Count; i++)
+            {
+                var a = _art[i]; var s = _artInset[i];
+                if (!U.Alive(a)) continue;
+                float L = l + s[0], B = b + s[1], R = r - s[2], T = top - s[3];
+                Grid.ResizeRect(a, L, B, R - L, T - B);
+            }
+        }
 
         public static void Tick(int frame)
         {
@@ -508,87 +559,96 @@ namespace DoW4ResourceBarMover
                 var f = U.FindTransform(Plugin.SidePath.Value);
                 var gb = Grid.Bar;
                 if (f == IntPtr.Zero && gb != IntPtr.Zero) { var hud = U.Parent(gb); var sp = Plugin.SidePath.Value; if (hud != IntPtr.Zero) f = U.FindChild(hud, sp.Substring(sp.LastIndexOf('/') + 1)); }
-                if (f != _t && (f != IntPtr.Zero || !U.Alive(_t)))
-                {
-                    _t = f; _has = false; _applied = false; _factionBuildSeen = false;
-                    if (f != IntPtr.Zero)
-                    {
-                        _mods = U.FindChild(f, "Modules");
-                        _strat = U.FindChild(f, "StrategemActionGridModule");
-                        _fBuild = U.FindChild(f, "Modules/FactionBuildModule");
-                        _uBuild = U.FindChild(f, "Modules/BuildModule");
-                        _prod = U.FindChild(f, "Modules/ProductionModule");
-                        _agS = U.FindChild(f, "Modules/ActionGridModule_Variant_Structures");
-                        _agN = U.FindChild(f, "Modules/NewActionGrid");
-                        Plugin.L.LogInfo($"정보창 찾음: {U.PathOf(f)} 건설={_fBuild != IntPtr.Zero}/{_uBuild != IntPtr.Zero} 스트라타젬={_strat != IntPtr.Zero}");
-                    }
-                }
+                if (f != _t && (f != IntPtr.Zero || !U.Alive(_t))) Find(f);
             }
             if (_t == IntPtr.Zero) return;
             if (!U.Alive(_t)) { _t = IntPtr.Zero; return; }
             if (!U.ActiveInHierarchy(_t)) return;
 
-            // 선택 여부: 생산 창/건물 명령/유닛 명령 중 하나라도 보이면 선택 상태
             bool sel = Visible(_prod) || Visible(_agS) || (_agN != IntPtr.Zero && U.ActiveInHierarchy(_agN));
-            if (!sel && Visible(_fBuild)) _factionBuildSeen = true;   // 이 진영은 상시 건설 메뉴가 있음
-            if (sel != _wasSel) { _wasSel = sel; Plugin.L.LogInfo("정보창 " + (sel ? "선택 -> 부대창 옆, 건설 메뉴는 우하단" : "선택 해제 -> 원래 자리")); }
+            if (!sel && Visible(_fBuild) && !_fbMoved) _factionBuildSeen = true;
+            if (sel != _wasSel) { _wasSel = sel; Plugin.L.LogInfo("정보창 " + (sel ? "선택 -> 부대창 옆 두 칸, 건설 메뉴는 우하단" : "선택 해제 -> 원래 자리")); }
 
-            // 1) 창 전체 위치
-            var p = U.GetVec3(_t, "get_position");
-            if (!_has || !_applied || Math.Abs(p.x - _lastSet.x) > 0.5f || Math.Abs(p.y - _lastSet.y) > 0.5f) { _native = p; _has = true; }
-            var c = U.WorldCorners(_t);
-            if (c == null) return;
-            float ox = p.x - _native.x;
-            float nL = c[0].x - ox, nR = c[2].x - ox, nB = c[0].y;
-            float sw = U.ScreenW(), sh = U.ScreenH(), k = sh / 2156f;
-            var want = _native;
-            if (on && sel && nL > -5 && nR < sw + 5)
+            var ec = U.WorldCorners(_t);
+            var mc = _mods == IntPtr.Zero ? null : U.WorldCorners(_mods);
+            if (ec == null || mc == null) return;
+            float k = U.ScreenH() / 2156f;
+            float insL = mc[0].x - ec[0].x, insB = mc[0].y - ec[0].y;   // 창 테두리와 내용 사이 여백
+            float eL = ec[0].x, eB = ec[0].y, eR = ec[2].x, eT = ec[2].y;
+
+            if (!on || !sel)
             {
-                float targetL = Grid.FrameRight + Plugin.SideGap.Value;
-                if (targetL < nL) want.x = _native.x + (targetL - nL);
+                if (_touched)
+                {
+                    Fit(eL, eB, eR, eT);                                // 배경 원래 크기로
+                    if (_fbMoved && _fBuild != IntPtr.Zero) MoveTo(_fBuild, mc[0].x, mc[0].y);
+                    // 숨겼던 건설 메뉴를 게임이 다시 보이게 하면 클릭도 되게 복구
+                    foreach (var b in new[] { _fBuild, _uBuild }) if (b != IntPtr.Zero && U.ActiveInHierarchy(b) && Alpha(b) > 0.5f) { var cg = U.GetComponent(b, "UnityEngine", "CanvasGroup"); if (cg != IntPtr.Zero) U.ShowCanvasGroup(cg); }
+                }
+                PlaceStrat(eR, eT - 23 * k);
+                return;
             }
-            want.z = p.z;
-            if (Math.Abs(want.x - p.x) > 0.3f || Math.Abs(want.y - p.y) > 0.3f) U.SetVec3(_t, "set_position", want);
-            _lastSet = want; _applied = true;
-            if (!on) return;
-            float shift = want.x - _native.x;
+            _touched = true;
 
-            // 2) 선택 중이면 건설 메뉴를 우하단 원래 자리로 꺼내서 표시
-            float buildTop = -1;
+            // 1) 건설 메뉴: 우하단 원래 자리 아래쪽에 표시
             IntPtr build = IntPtr.Zero;
-            if (sel)
+            if (_uBuild != IntPtr.Zero && U.ActiveInHierarchy(_uBuild)) build = _uBuild;
+            else if (_factionBuildSeen && _fBuild != IntPtr.Zero && U.ActiveInHierarchy(_fBuild)) build = _fBuild;
+            if (_fBuild != IntPtr.Zero && build != _fBuild && U.ActiveInHierarchy(_fBuild)) Hide(_fBuild);
+            float buildTop = -1;
+            if (build != IntPtr.Zero)
             {
-                if (_uBuild != IntPtr.Zero && U.ActiveInHierarchy(_uBuild)) build = _uBuild;          // 오크 일꾼 등
-                else if (_factionBuildSeen && _fBuild != IntPtr.Zero && U.ActiveInHierarchy(_fBuild)) build = _fBuild;
-                if (build != IntPtr.Zero)
-                {
-                    var cg = U.GetComponent(build, "UnityEngine", "CanvasGroup");
-                    if (cg != IntPtr.Zero) U.ShowCanvasGroup(cg);
-                    var mc = _mods == IntPtr.Zero ? null : U.WorldCorners(_mods);
-                    var bc = U.WorldCorners(build);
-                    if (bc != null)
-                    {
-                        float baseL = (mc != null ? mc[0].x : c[0].x) - shift;   // 원래 자리의 왼쪽
-                        float baseB = nB + 23 * k;
-                        float dx = baseL - bc[0].x, dy = baseB - bc[0].y;
-                        if (Math.Abs(dx) > 0.3f || Math.Abs(dy) > 0.3f) { var q = U.GetVec3(build, "get_position"); q.x += dx; q.y += dy; U.SetVec3(build, "set_position", q); }
-                        buildTop = bc[2].y + dy;
-                    }
-                }
+                var cg = U.GetComponent(build, "UnityEngine", "CanvasGroup");
+                if (cg != IntPtr.Zero) U.ShowCanvasGroup(cg);
+                MoveTo(build, mc[0].x, mc[0].y);
+                if (build == _fBuild) _fbMoved = true;
+                var bc = U.WorldCorners(build); if (bc != null) buildTop = bc[2].y;
             }
+            PlaceStrat(eR, buildTop > 0 ? buildTop : eB + 15 * k);
 
-            // 3) 스트라타젬: 우하단, 건설 메뉴(또는 창) 위
-            if (_strat != IntPtr.Zero && U.Alive(_strat) && U.ActiveInHierarchy(_strat))
+            // 2) 선택 창들을 두 칸으로
+            var col1 = new List<IntPtr>(); var col2 = new List<IntPtr>();
+            int nCh = _mods == IntPtr.Zero ? 0 : U.ChildCount(_mods);
+            for (int i = 0; i < nCh; i++)
             {
-                var s = U.WorldCorners(_strat);
-                if (s != null)
-                {
-                    float bottom = sel ? (buildTop > 0 ? buildTop : nB + 15 * k) : c[2].y - 23 * k;
-                    float right = nR;
-                    float dx = right - s[2].x, dy = bottom - s[0].y;
-                    if (Math.Abs(dx) > 0.3f || Math.Abs(dy) > 0.3f) { var q = U.GetVec3(_strat, "get_position"); q.x += dx; q.y += dy; U.SetVec3(_strat, "set_position", q); }
-                }
+                var m = U.Child(_mods, i);
+                if (m == IntPtr.Zero || m == _fBuild || m == _uBuild || !Visible(m)) continue;
+                var nm = U.Name(m);
+                if (nm == "GreyOut") continue;
+                var c = U.WorldCorners(m);
+                if (c == null || c[2].y - c[0].y < 2 || c[2].x - c[0].x < 2) continue;
+                if (m == _agS || m == _info || m == _noo) continue;   // 왼쪽 칸은 아래에서 순서대로
+                col2.Add(m);
             }
+            if (Visible(_agS)) col1.Add(_agS);
+            if (Visible(_info)) col1.Add(_info);
+            if (Visible(_noo)) { var c = U.WorldCorners(_noo); if (c != null && c[2].y - c[0].y > 2 && c[2].x - c[0].x > 2) col1.Add(_noo); }
+            // 오른쪽 칸: 명령(NewActionGrid)을 맨 아래, 나머지는 위로
+            if (col2.Remove(_agN)) col2.Insert(0, _agN);
+            if (col1.Count == 0 && col2.Count == 0) return;
+            if (col1.Count == 0) { col1.AddRange(col2); col2.Clear(); }
+
+            float gap = 6 * k;
+            float x1 = Grid.FrameRight + Plugin.SideGap.Value + insL;
+            float colW = 0;
+            float y = eB + insB, top = y;
+            foreach (var m in col1) { MoveTo(m, x1, y); var c = U.WorldCorners(m); if (c == null) continue; y = c[2].y; colW = Math.Max(colW, c[2].x - c[0].x); }
+            top = Math.Max(top, y);
+            float x2 = x1 + colW + gap, right = x1 + colW;
+            y = eB + insB;
+            foreach (var m in col2) { MoveTo(m, x2, y); var c = U.WorldCorners(m); if (c == null) continue; y = c[2].y; right = Math.Max(right, c[2].x); }
+            top = Math.Max(top, y);
+            Fit(x1 - insL, eB, right + insL, top + insB);
+        }
+
+        static void PlaceStrat(float right, float bottom)
+        {
+            if (_strat == IntPtr.Zero || !U.Alive(_strat) || !U.ActiveInHierarchy(_strat)) return;
+            var s = U.WorldCorners(_strat);
+            if (s == null) return;
+            float dx = right - s[2].x, dy = bottom - s[0].y;
+            if (Math.Abs(dx) < 0.3f && Math.Abs(dy) < 0.3f) return;
+            var q = U.GetVec3(_strat, "get_position"); q.x += dx; q.y += dy; U.SetVec3(_strat, "set_position", q);
         }
     }
     // Ctrl+F10: 활성 RectTransform 전체를 파일로 저장
@@ -765,6 +825,13 @@ namespace DoW4ResourceBarMover
             byte t = 1;
             Il2Cpp.Invoke(M("UnityEngine", "CanvasGroup", "set_interactable", 1), cg, (IntPtr)(&t));
             Il2Cpp.Invoke(M("UnityEngine", "CanvasGroup", "set_blocksRaycasts", 1), cg, (IntPtr)(&t));
+        }
+        public static void HideCanvasGroup(IntPtr cg)
+        {
+            if (CanvasAlpha(cg) > 0.01f) { float a = 0; Il2Cpp.Invoke(M("UnityEngine", "CanvasGroup", "set_alpha", 1), cg, (IntPtr)(&a)); }
+            byte f = 0;
+            Il2Cpp.Invoke(M("UnityEngine", "CanvasGroup", "set_interactable", 1), cg, (IntPtr)(&f));
+            Il2Cpp.Invoke(M("UnityEngine", "CanvasGroup", "set_blocksRaycasts", 1), cg, (IntPtr)(&f));
         }
         public static float CanvasAlpha(IntPtr cg) { var r = Il2Cpp.Invoke(M("UnityEngine", "CanvasGroup", "get_alpha", 0), cg); return r == IntPtr.Zero ? -1 : *(float*)Il2Cpp.il2cpp_object_unbox(r); }
 
