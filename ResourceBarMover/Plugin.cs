@@ -120,6 +120,7 @@ namespace DoW4ResourceBarMover
                 Safe("정보창", () => SidePanel.Tick(_frame));
                 if (Plugin.Enabled.Value) Safe("자원창", () => Mover.Tick(_frame));
                 Safe("건설키", () => BuildKeys.Tick(_frame));
+                Diag.Report(_frame);
             }
             catch (Exception e)
             {
@@ -460,6 +461,8 @@ namespace DoW4ResourceBarMover
                 var r = U.Rect(rt);
                 float sx = r.w > 0.01f ? curW / r.w : 1, sy = r.h > 0.01f ? curH / r.h : 1;
                 if (sx <= 0.0001f || sy <= 0.0001f) return;
+                U.IgnoreLayout(rt);   // 부모 레이아웃이 크기를 되돌리며 깜빡이는 것 방지
+                Diag.Hit("크기변경:" + U.Name(rt));
                 U.SetSize(rt, 0, wantW / sx);
                 U.SetSize(rt, 1, wantH / sy);
                 c = U.WorldCorners(rt);
@@ -506,10 +509,10 @@ namespace DoW4ResourceBarMover
     //  - 스트라타젬(F1~F3)은 항상 우하단 건설 메뉴 위
     static unsafe class SidePanel
     {
-        static IntPtr _t, _mods, _strat, _fBuild, _uBuild, _prod, _agS, _agN, _info, _noo;
+        static IntPtr _t, _mods, _strat, _fBuild, _uBuild, _prod, _agS, _agN, _info, _noo, _tip;
         static readonly List<IntPtr> _art = new();      // 배경 그림들
         static readonly List<float[]> _artInset = new(); // ECM 사각형 대비 여백(좌,하,우,상)
-        static bool _wasSel, _factionBuildSeen, _touched, _fbMoved;
+        static bool _wasSel, _factionBuildSeen, _touched, _fbMoved, _sel, _selCand; static int _selN;
         static int _errLogged;
         internal static bool UnitBuildExpanded { get { if (!UnitBuildOpen) return false; var oc = U.FindChild(_uBuild, "BuildOptionContainer"); if (oc == IntPtr.Zero) return true; if (!U.ActiveInHierarchy(oc)) return false; var c = U.WorldCorners(oc); return c != null && c[2].y - c[0].y > 10 && Math.Abs(U.GetVec3(oc, "get_localScale").y) > 0.1f && Alpha(oc) > 0.5f; } }
         internal static bool UnitBuildOpen => _t != IntPtr.Zero && _uBuild != IntPtr.Zero && U.Alive(_uBuild) && U.ActiveInHierarchy(_uBuild);
@@ -537,6 +540,7 @@ namespace DoW4ResourceBarMover
             _agN = U.FindChild(f, "Modules/NewActionGrid");
             _info = U.FindChild(f, "Modules/EntityInfoModule");
             _noo = U.FindChild(f, "Modules/NoosphereNetworkProgressModuleNew");
+            _tip = U.FindChild(f, "ContextMenuTooltip_UIArt");
             var ec = U.WorldCorners(f);
             foreach (var n in new[] { "UIArt_FrameBGContainer", "UIArt_FrameContainer", "FrameDeco" })
             {
@@ -582,7 +586,11 @@ namespace DoW4ResourceBarMover
             if (!U.Alive(_t)) { _t = IntPtr.Zero; return; }
             if (!U.ActiveInHierarchy(_t)) return;
 
-            bool sel = Visible(_prod) || Visible(_agS) || (_agN != IntPtr.Zero && U.ActiveInHierarchy(_agN));
+            bool raw = Visible(_prod) || Visible(_agS) || (_agN != IntPtr.Zero && U.ActiveInHierarchy(_agN));
+            // 전환 중 투명도가 오가며 상태가 왔다갔다 하지 않도록 3프레임 연속일 때만 바꿈
+            if (raw != _selCand) { _selCand = raw; _selN = 0; } else if (_selN < 3) _selN++;
+            if (_selN >= 3) _sel = raw;
+            bool sel = _sel;
             if (!sel && Visible(_fBuild) && !_fbMoved) _factionBuildSeen = true;
             if (sel != _wasSel) { _wasSel = sel; Plugin.L.LogInfo("정보창 " + (sel ? "선택 -> 부대창 옆 두 칸, 건설 메뉴는 우하단" : "선택 해제 -> 원래 자리")); }
 
@@ -639,7 +647,7 @@ namespace DoW4ResourceBarMover
             }
             if (Visible(_agS)) col1.Add(_agS);
             if (Visible(_info)) col1.Add(_info);
-            if (Visible(_noo)) { var c = U.WorldCorners(_noo); if (c != null && c[2].y - c[0].y > 2 && c[2].x - c[0].x > 2) col1.Add(_noo); }
+            if (_noo != IntPtr.Zero && U.ActiveInHierarchy(_noo) && Alpha(_noo) > 0.01f) Hide(_noo);   // 네트워크 강도 막대는 다른 곳에도 있으므로 숨김
             // 오른쪽 칸: 명령(NewActionGrid)을 맨 아래, 나머지는 위로
             if (col2.Remove(_agN)) col2.Insert(0, _agN);
             if (col1.Count == 0 && col2.Count == 0) return;
@@ -656,6 +664,15 @@ namespace DoW4ResourceBarMover
             foreach (var m in col2) { MoveTo(m, x2, y); var c = U.WorldCorners(m); if (c == null) continue; y = c[2].y; right = Math.Max(right, c[2].x); }
             top = Math.Max(top, y);
             Fit(x1 - insL, eB, right + insL, top + insB);
+
+            // 정보창 마우스오버 설명창: 두 칸 위로
+            if (_tip == IntPtr.Zero) _tip = U.FindChild(_t, "ContextMenuTooltip_UIArt");
+            if (_tip != IntPtr.Zero && U.ActiveInHierarchy(_tip))
+            {
+                var tc = U.WorldCorners(_tip);
+                float wantB = top + insB + 8 * k;
+                if (tc != null && tc[0].y < wantB) U.MoveTo(_tip, x1 - insL, wantB);
+            }
         }
 
         static void PlaceStrat(float right, float bottom)
@@ -769,6 +786,19 @@ namespace DoW4ResourceBarMover
             var r = new IntPtr[n];
             for (int i = 0; i < n; i++) r[i] = Il2Cpp.ArrayGet(arr, i);
             return r;
+        }
+    }
+
+    // 깜빡임 진단: 같은 대상의 크기를 매 프레임 바꾸고 있으면(게임과 서로 되돌리는 중) 로그로 알림
+    static class Diag
+    {
+        static readonly Dictionary<string, int> _n = new();
+        public static void Hit(string what) { _n.TryGetValue(what, out var v); _n[what] = v + 1; }
+        public static void Report(int frame)
+        {
+            if (frame % 600 != 0) return;
+            foreach (var kv in _n) if (kv.Value > 60) Plugin.L.LogWarning($"진단: {kv.Key} 를 10초에 {kv.Value}번 다시 맞춤 (깜빡임 원인 가능)");
+            _n.Clear();
         }
     }
 
@@ -958,6 +988,27 @@ namespace DoW4ResourceBarMover
         public static IntPtr ActionMap(IntPtr act) => Il2Cpp.Invoke(M("UnityEngine.InputSystem", "InputAction", "get_actionMap", 0), act);
         public static bool MapEnabled(IntPtr map) => Bool(Il2Cpp.Invoke(M("UnityEngine.InputSystem", "InputActionMap", "get_enabled", 0), map));
 
+        static readonly HashSet<IntPtr> _ignored = new();
+        public static void IgnoreLayout(IntPtr tr)
+        {
+            if (_ignored.Contains(tr)) return;
+            _ignored.Add(tr);
+            try
+            {
+                var le = GetComponent(tr, "UnityEngine.UI", "LayoutElement");
+                if (le == IntPtr.Zero)
+                {
+                    var go = Il2Cpp.Invoke(M("UnityEngine", "Component", "get_gameObject", 0), tr);
+                    var add = Il2Cpp.MethodByParam(Il2Cpp.Class("UnityEngine", "GameObject"), "AddComponent", "System.Type");
+                    var k = Il2Cpp.Class("UnityEngine.UI", "LayoutElement");
+                    if (go == IntPtr.Zero || add == IntPtr.Zero || k == IntPtr.Zero) return;
+                    le = Il2Cpp.Invoke(add, go, Il2Cpp.il2cpp_type_get_object(Il2Cpp.il2cpp_class_get_type(k)));
+                }
+                byte on = 1;
+                if (le != IntPtr.Zero) Il2Cpp.Invoke(M("UnityEngine.UI", "LayoutElement", "set_ignoreLayout", 1), le, (IntPtr)(&on));
+            }
+            catch (Exception e) { Plugin.L.LogWarning("ignoreLayout 실패: " + e.Message); }
+        }
         public static void MoveTo(IntPtr tr, float left, float bottom)
         {
             var c = WorldCorners(tr);
