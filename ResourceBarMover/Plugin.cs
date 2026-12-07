@@ -518,6 +518,7 @@ namespace DoW4ResourceBarMover
         static bool _wasSel, _factionBuildSeen, _touched, _fbMoved, _sel, _selCand, _lastRaw; static int _selN, _rawFlips;
         static int _errLogged;
         internal static bool UnitBuildExpanded { get { if (!UnitBuildOpen) return false; var oc = U.FindChild(_uBuild, "BuildOptionContainer"); if (oc == IntPtr.Zero) return true; if (!U.ActiveInHierarchy(oc)) return false; var c = U.WorldCorners(oc); return c != null && c[2].y - c[0].y > 10 && Math.Abs(U.GetVec3(oc, "get_localScale").y) > 0.1f && Alpha(oc) > 0.5f; } }
+        internal static IntPtr UnitBuild => _uBuild;
         internal static V3[] UnitBuildRect() => _uBuild == IntPtr.Zero ? null : U.WorldCorners(_uBuild);
         internal static bool UnitBuildOpen => _t != IntPtr.Zero && _uBuild != IntPtr.Zero && U.Alive(_uBuild) && U.ActiveInHierarchy(_uBuild);
         internal static void Reset() { _t = IntPtr.Zero; _factionBuildSeen = false; _touched = false; _art.Clear(); _artInset.Clear(); }
@@ -654,7 +655,9 @@ namespace DoW4ResourceBarMover
             }
             if (Visible(_agS)) col1.Add(_agS);
             if (Visible(_info)) col1.Add(_info);
-            if (_noo != IntPtr.Zero && U.ActiveInHierarchy(_noo) && Alpha(_noo) > 0.01f) Hide(_noo);   // 네트워크 강도 막대는 다른 곳에도 있으므로 숨김
+            if (_noo != IntPtr.Zero && U.ActiveInHierarchy(_noo) && Alpha(_noo) > 0.01f) Hide(_noo);
+            // 워기어 창을 열면 화면을 어둡게 덮는 반투명 판: 배치를 바꾼 뒤에는 엉뚱한 곳을 덮으므로 크기를 0으로(게임이 다시 건드리지 않음)
+            if (_agN != IntPtr.Zero) { var fd = U.FindChild(_agN, "UpgradesContainer/FocusFrame/FocusDarkening"); if (fd != IntPtr.Zero && Math.Abs(U.GetVec3(fd, "get_localScale").x) > 0.001f) { U.SetVec3(fd, "set_localScale", new V3 { x = 0, y = 0, z = 1 }); Plugin.L.LogInfo("워기어 어둡게 덮는 판 숨김"); } }   // 네트워크 강도 막대는 다른 곳에도 있으므로 숨김
             // 오른쪽 칸: 명령(NewActionGrid)을 맨 아래, 나머지는 위로
             if (col2.Remove(_agN)) col2.Insert(0, _agN);
             if (col1.Count == 0 && col2.Count == 0) return;
@@ -885,12 +888,13 @@ namespace DoW4ResourceBarMover
                     _sentAt = frame;
                     // 1순위: 게임의 '건설 메뉴 표시' 값을 직접 끔. 안 되면 건설 메뉴 키를 대신 누름
                     int n = BuildMenuApi.Collapse();
+                    if (n == 0 && BuildMenuApi.ClickUnfold(SidePanel.UnitBuild)) n = -1;
                     if (n == 0)
                     {
                         keybd_event((byte)_toggleVk, 0, 0, UIntPtr.Zero);
                         keybd_event((byte)_toggleVk, 0, 2, UIntPtr.Zero);
                     }
-                    Plugin.L.LogInfo(n > 0 ? $"건설 메뉴 접음(게임 값 {n}개 변경)" : "건설 메뉴 접기: 키 입력으로 시도");
+                    Plugin.L.LogInfo(n > 0 ? $"건설 메뉴 접음(게임 값 {n}개 변경)" : n < 0 ? "건설 메뉴 접기: 접기 버튼 클릭" : "건설 메뉴 접기: 키 입력으로 시도");
                     _tries++;
                 }
             }
@@ -957,6 +961,38 @@ namespace DoW4ResourceBarMover
             var l = new List<string>();
             for (var p = Il2Cpp.il2cpp_class_get_parent(k); p != IntPtr.Zero && l.Count < 6; p = Il2Cpp.il2cpp_class_get_parent(p)) l.Add(Marshal.PtrToStringUTF8(Il2Cpp.il2cpp_class_get_name(p)));
             return string.Join(" > ", l);
+        }
+
+        // 건설 메뉴 제목줄의 접기(▼) 버튼을 마우스로 누른 것처럼 처리
+        static bool _compsLogged;
+        public static bool ClickUnfold(IntPtr build)
+        {
+            if (build == IntPtr.Zero) return false;
+            var btn = U.FindChild(build, "GenericTitleBlockToggle/UnfoldButtonContainer");
+            if (btn == IntPtr.Zero) btn = U.FindChild(build, "GenericTitleBlockToggle");
+            if (btn == IntPtr.Zero) return false;
+            var gcic = Il2Cpp.MethodByParam(Il2Cpp.Class("UnityEngine", "Component"), "GetComponentsInChildren", "System.Type");
+            var mb = Il2Cpp.Class("UnityEngine", "MonoBehaviour");
+            if (gcic == IntPtr.Zero || mb == IntPtr.Zero) return false;
+            var arr = Il2Cpp.Invoke(gcic, btn, Il2Cpp.il2cpp_type_get_object(Il2Cpp.il2cpp_class_get_type(mb)));
+            var esCls = Il2Cpp.Class("UnityEngine.EventSystems", "EventSystem");
+            var es = Il2Cpp.Invoke(Il2Cpp.Method(esCls, "get_current", 0), IntPtr.Zero);
+            var pedCls = Il2Cpp.Class("UnityEngine.EventSystems", "PointerEventData");
+            if (es == IntPtr.Zero || pedCls == IntPtr.Zero) return false;
+            var ped = Il2Cpp.il2cpp_object_new(pedCls);
+            Il2Cpp.Invoke(Il2Cpp.Method(pedCls, ".ctor", 1), ped, es);
+            int n = Il2Cpp.ArrayLength(arr); bool clicked = false; var names = new List<string>();
+            for (int i = 0; i < n && !clicked; i++)
+            {
+                var c = Il2Cpp.ArrayGet(arr, i); if (c == IntPtr.Zero) continue;
+                var k = Il2Cpp.il2cpp_object_get_class(c);
+                names.Add(Marshal.PtrToStringUTF8(Il2Cpp.il2cpp_class_get_name(k)));
+                var m = Il2Cpp.Method(k, "OnPointerClick", 1);
+                if (m == IntPtr.Zero) continue;
+                try { Il2Cpp.Invoke(m, c, ped); clicked = true; } catch (Exception e) { Plugin.L.LogWarning("접기 버튼 클릭 실패: " + e.Message); }
+            }
+            if (!_compsLogged) { _compsLogged = true; Plugin.L.LogInfo("접기 버튼 구성요소: " + string.Join(", ", names)); }
+            return clicked;
         }
 
         public static int Collapse()
@@ -1262,6 +1298,8 @@ namespace DoW4ResourceBarMover
         [DllImport(GA)] public static extern IntPtr il2cpp_string_new([MarshalAs(UnmanagedType.LPUTF8Str)] string s);
         [DllImport(GA)] public static extern IntPtr il2cpp_object_unbox(IntPtr o);
         [DllImport(GA)] public static extern IntPtr il2cpp_array_new(IntPtr elemClass, UIntPtr len);
+        [DllImport(GA)] public static extern IntPtr il2cpp_object_get_class(IntPtr o);
+        [DllImport(GA)] public static extern IntPtr il2cpp_object_new(IntPtr k);
 
         public const int ArrayDataOffset = 32; // klass, monitor, bounds, max_length
         static List<IntPtr> _images;
