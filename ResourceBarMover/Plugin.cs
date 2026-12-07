@@ -68,6 +68,7 @@ namespace DoW4ResourceBarMover
                 for (int i = 0; i < 120 && !Il2Cpp.Ready(); i++) Thread.Sleep(1000);
                 Il2Cpp.Init();
                 if (DumpOnStart.Value) Il2Cpp.DumpClasses(new[] { "ResourceBar", "SquadBar", "UnitBar", "Hud", "HUD", "Reserve" });
+                try { BuildMenuApi.Scan(); } catch (Exception e) { L.LogWarning("건설 메뉴 클래스 검색 실패: " + e.Message); }
                 FrameHook.Install();
                 L.LogInfo("ResourceBarMover 준비 완료. 게임 중 Ctrl+F10 을 누르면 UI 구조를 BepInEx\\ui_dump.txt 에 저장합니다.");
             }
@@ -868,7 +869,9 @@ namespace DoW4ResourceBarMover
                 foreach (var vk in _buildVk) if (Pressed(vk)) { _placing = true; }
                 if (lClick && MouseOver(bc)) _placing = true;                 // 메뉴 버튼 클릭으로 배치 시작
                 else if (_placing && lClick && !Down(0x10)) { _placing = false; Schedule(frame, 6, "배치"); }
-                if (_placing && (rClick || escHit)) { _placing = false; Schedule(frame, 6, "취소"); }
+                else if (!_placing && lClick) Schedule(frame, 6, "다른 곳 클릭(선택 변경)");
+                if (rClick || escHit) { _placing = false; Schedule(frame, 6, "취소"); }
+                for (int d = 0x30; d <= 0x39; d++) if (Pressed(d)) Schedule(frame, 6, "부대 번호 선택");
             }
             else { _placing = false; foreach (var vk in _buildVk) Pressed(vk); }
 
@@ -878,8 +881,14 @@ namespace DoW4ResourceBarMover
                 if (SidePanel.UnitBuildOpen && SidePanel.UnitBuildExpanded && frame - _sentAt > 20)
                 {
                     _sentAt = frame;
-                    keybd_event((byte)_toggleVk, 0, 0, UIntPtr.Zero);
-                    keybd_event((byte)_toggleVk, 0, 2, UIntPtr.Zero);
+                    // 1순위: 게임의 '건설 메뉴 표시' 값을 직접 끔. 안 되면 건설 메뉴 키를 대신 누름
+                    int n = BuildMenuApi.Collapse();
+                    if (n == 0)
+                    {
+                        keybd_event((byte)_toggleVk, 0, 0, UIntPtr.Zero);
+                        keybd_event((byte)_toggleVk, 0, 2, UIntPtr.Zero);
+                    }
+                    Plugin.L.LogInfo(n > 0 ? $"건설 메뉴 접음(게임 값 {n}개 변경)" : "건설 메뉴 접기: 키 입력으로 시도");
                     _tries++;
                 }
             }
@@ -894,6 +903,77 @@ namespace DoW4ResourceBarMover
         {
             _collapseAt = frame + delay;
             Plugin.L.LogInfo("건설 메뉴 자동 접기 예정: " + why);
+        }
+    }
+
+    // 게임 코드에서 '건설 메뉴 표시' 관련 클래스를 찾아 기록하고, 접을 때 사용
+    static unsafe class BuildMenuApi
+    {
+        static readonly List<(IntPtr klass, IntPtr get, IntPtr set)> _targets = new();
+        static bool _scanned;
+
+        public static void Scan()
+        {
+            if (_scanned) return; _scanned = true;
+            var sb = new StringBuilder();
+            var keys = new[] { "BuildMenu", "TitleBlock", "Fold", "IsOpen" };
+            foreach (var img in Il2Cpp.Images)
+            {
+                ulong cnt = (ulong)Il2Cpp.il2cpp_image_get_class_count(img);
+                for (ulong i = 0; i < cnt; i++)
+                {
+                    var k = Il2Cpp.il2cpp_image_get_class(img, (UIntPtr)i);
+                    var cname = Marshal.PtrToStringUTF8(Il2Cpp.il2cpp_class_get_name(k)) ?? "";
+                    IntPtr it = IntPtr.Zero, m; var hits = new List<string>(); IntPtr get = IntPtr.Zero, set = IntPtr.Zero;
+                    while ((m = Il2Cpp.il2cpp_class_get_methods(k, ref it)) != IntPtr.Zero)
+                    {
+                        var mn = Marshal.PtrToStringUTF8(Il2Cpp.il2cpp_method_get_name(m)) ?? "";
+                        foreach (var key in keys) if (mn.Contains(key)) { hits.Add($"{mn}({Il2Cpp.il2cpp_method_get_param_count(m)})"); break; }
+                        if (mn == "get_BuildMenuVisible" && Il2Cpp.il2cpp_method_get_param_count(m) == 0) get = m;
+                        if (mn == "set_BuildMenuVisible" && Il2Cpp.il2cpp_method_get_param_count(m) == 1) set = m;
+                    }
+                    bool nameHit = cname.Contains("TitleBlock") || cname.Contains("BuildModule") || cname.Contains("BuildMenu");
+                    if (hits.Count == 0 && !nameHit) continue;
+                    var ns = Marshal.PtrToStringUTF8(Il2Cpp.il2cpp_class_get_namespace(k));
+                    bool comp = IsComponent(k);
+                    sb.AppendLine($"{ns}.{cname} : {ParentChain(k)} component={comp}");
+                    foreach (var h in hits) sb.AppendLine("    " + h);
+                    if (get != IntPtr.Zero && set != IntPtr.Zero && comp) _targets.Add((k, get, set));
+                }
+            }
+            File.WriteAllText(Path.Combine(Paths.BepInExRootPath, "buildmenu_dump.txt"), sb.ToString(), Encoding.UTF8);
+            Plugin.L.LogInfo($"건설 메뉴 관련 클래스 기록: buildmenu_dump.txt, 직접 접기 가능 대상 {_targets.Count}개");
+        }
+        static bool IsComponent(IntPtr k)
+        {
+            for (var p = k; p != IntPtr.Zero; p = Il2Cpp.il2cpp_class_get_parent(p))
+                if (Marshal.PtrToStringUTF8(Il2Cpp.il2cpp_class_get_name(p)) == "Component") return true;
+            return false;
+        }
+        static string ParentChain(IntPtr k)
+        {
+            var l = new List<string>();
+            for (var p = Il2Cpp.il2cpp_class_get_parent(k); p != IntPtr.Zero && l.Count < 6; p = Il2Cpp.il2cpp_class_get_parent(p)) l.Add(Marshal.PtrToStringUTF8(Il2Cpp.il2cpp_class_get_name(p)));
+            return string.Join(" > ", l);
+        }
+
+        public static int Collapse()
+        {
+            int changed = 0;
+            foreach (var (k, get, set) in _targets)
+            {
+                var arr = U.FindAllOfClass(k);
+                int n = Il2Cpp.ArrayLength(arr);
+                for (int i = 0; i < n; i++)
+                {
+                    var o = Il2Cpp.ArrayGet(arr, i);
+                    if (o == IntPtr.Zero) continue;
+                    var r = Il2Cpp.Invoke(get, o);
+                    if (r == IntPtr.Zero || *(byte*)Il2Cpp.il2cpp_object_unbox(r) == 0) continue;
+                    byte f = 0; Il2Cpp.Invoke(set, o, (IntPtr)(&f)); changed++;
+                }
+            }
+            return changed;
         }
     }
 
@@ -1078,6 +1158,12 @@ namespace DoW4ResourceBarMover
             var r = Il2Cpp.Invoke(M("UnityEngine", "GameObject", "get_activeSelf", 0), go);
             return r != IntPtr.Zero && *(byte*)Il2Cpp.il2cpp_object_unbox(r) != 0;
         }
+        public static IntPtr FindAllOfClass(IntPtr k)
+        {
+            var type = Il2Cpp.il2cpp_type_get_object(Il2Cpp.il2cpp_class_get_type(k));
+            var m = M("UnityEngine", "Object", "FindObjectsOfType", 1);
+            return m == IntPtr.Zero ? IntPtr.Zero : Il2Cpp.Invoke(m, IntPtr.Zero, type);
+        }
         public static IntPtr FindAllAssets(string ns, string cls)
         {
             var k = Il2Cpp.Class(ns, cls);
@@ -1177,6 +1263,7 @@ namespace DoW4ResourceBarMover
 
         public const int ArrayDataOffset = 32; // klass, monitor, bounds, max_length
         static List<IntPtr> _images;
+        public static List<IntPtr> Images => _images;
 
         [DllImport(GA)] public static extern IntPtr il2cpp_thread_attach(IntPtr domain);
         public static bool Ready()
