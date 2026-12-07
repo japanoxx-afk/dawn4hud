@@ -523,11 +523,39 @@ namespace DoW4ResourceBarMover
         static readonly List<float[]> _artInset = new(); // ECM 사각형 대비 여백(좌,하,우,상)
         static bool _wasSel, _factionBuildSeen, _touched, _fbMoved, _sel, _selCand, _lastRaw; static int _selN, _rawFlips;
         static int _errLogged;
-        internal static bool UnitBuildExpanded { get { if (!UnitBuildOpen) return false; var oc = U.FindChild(_uBuild, "BuildOptionContainer"); if (oc == IntPtr.Zero) return true; if (!U.ActiveInHierarchy(oc)) return false; var c = U.WorldCorners(oc); return c != null && c[2].y - c[0].y > 10 && Math.Abs(U.GetVec3(oc, "get_localScale").y) > 0.1f && Alpha(oc) > 0.5f; } }
-        internal static IntPtr UnitBuild => _uBuild;
+        // 지금 우하단에 보이는 건설 메뉴: 일꾼 B 메뉴(BuildModule) 우선, 없으면 진영 건설 메뉴(FactionBuildModule)
+        static IntPtr Shown
+        {
+            get
+            {
+                if (_t == IntPtr.Zero) return IntPtr.Zero;
+                if (_uBuild != IntPtr.Zero && U.Alive(_uBuild) && U.ActiveInHierarchy(_uBuild)) return _uBuild;
+                if (_fBuild != IntPtr.Zero && U.Alive(_fBuild) && U.ActiveInHierarchy(_fBuild) && Alpha(_fBuild) > 0.5f) return _fBuild;
+                return IntPtr.Zero;
+            }
+        }
+        internal static bool ShownIsFaction => Shown != IntPtr.Zero && Shown == _fBuild;
+        // 펼침 여부: 메뉴 전체 높이가 제목줄보다 확실히 크면 펼친 것
+        internal static bool UnitBuildExpanded
+        {
+            get
+            {
+                var b = Shown; if (b == IntPtr.Zero) return false;
+                var title = U.FindChild(b, "GenericTitleBlockToggle");
+                var bc = U.WorldCorners(b); if (bc == null) return false;
+                if (title == IntPtr.Zero)
+                {
+                    var oc = U.FindChild(b, "BuildOptionContainer"); if (oc == IntPtr.Zero) return true; if (!U.ActiveInHierarchy(oc)) return false;
+                    var c = U.WorldCorners(oc); return c != null && c[2].y - c[0].y > 10 && Alpha(oc) > 0.5f;
+                }
+                var tc = U.WorldCorners(title); if (tc == null) return false;
+                return (bc[2].y - bc[0].y) > (tc[2].y - tc[0].y) * 1.8f + 4;
+            }
+        }
+        internal static IntPtr UnitBuild => Shown;
         internal static IntPtr Ecm => _t;
-        internal static V3[] UnitBuildRect() => _uBuild == IntPtr.Zero ? null : U.WorldCorners(_uBuild);
-        internal static bool UnitBuildOpen => _t != IntPtr.Zero && _uBuild != IntPtr.Zero && U.Alive(_uBuild) && U.ActiveInHierarchy(_uBuild);
+        internal static V3[] UnitBuildRect() { var b = Shown; return b == IntPtr.Zero ? null : U.WorldCorners(b); }
+        internal static bool UnitBuildOpen => Shown != IntPtr.Zero;
         internal static void Reset() { _t = IntPtr.Zero; _factionBuildSeen = false; _touched = false; _art.Clear(); _artInset.Clear(); }
 
         static float Alpha(IntPtr tr)
@@ -663,6 +691,7 @@ namespace DoW4ResourceBarMover
             if (Visible(_agS)) col1.Add(_agS);
             if (Visible(_info)) col1.Add(_info);
             if (_noo != IntPtr.Zero && U.ActiveInHierarchy(_noo) && Alpha(_noo) > 0.01f) Hide(_noo);
+            { var go = _mods == IntPtr.Zero ? IntPtr.Zero : U.FindChild(_mods, "GreyOut"); if (go != IntPtr.Zero && Math.Abs(U.GetVec3(go, "get_localScale").x) > 0.001f) { U.SetVec3(go, "set_localScale", new V3 { x = 0, y = 0, z = 1 }); Plugin.L.LogInfo("워기어 회색 덮개(GreyOut) 숨김"); } }
             // 워기어 창을 열면 화면을 어둡게 덮는 반투명 판: 배치를 바꾼 뒤에는 엉뚱한 곳을 덮으므로 크기를 0으로(게임이 다시 건드리지 않음)
             if (_agN != IntPtr.Zero) { var fd = U.FindChild(_agN, "UpgradesContainer/FocusFrame/FocusDarkening"); if (fd != IntPtr.Zero && Math.Abs(U.GetVec3(fd, "get_localScale").x) > 0.001f) { U.SetVec3(fd, "set_localScale", new V3 { x = 0, y = 0, z = 1 }); Plugin.L.LogInfo("워기어 어둡게 덮는 판 숨김"); } }   // 네트워크 강도 막대는 다른 곳에도 있으므로 숨김
             // 오른쪽 칸: 명령(NewActionGrid)을 맨 아래, 나머지는 위로
@@ -895,7 +924,7 @@ namespace DoW4ResourceBarMover
                     _sentAt = frame;
                     // 1순위: 게임의 '건설 메뉴 표시' 값을 직접 끔. 안 되면 건설 메뉴 키를 대신 누름
                     int n = BuildMenuApi.Collapse();
-                    if (n == 0 && BuildMenuApi.ViaViewModel(SidePanel.Ecm, SidePanel.UnitBuild)) n = -2;
+                    if (n == 0 && BuildMenuApi.ViaViewModel(SidePanel.Ecm, SidePanel.UnitBuild, SidePanel.ShownIsFaction)) n = -2;
                     if (n == 0 && BuildMenuApi.ClickUnfold(SidePanel.UnitBuild)) n = -1;
                     if (n == 0)
                     {
@@ -1020,73 +1049,88 @@ namespace DoW4ResourceBarMover
             return IntPtr.Zero;
         }
 
-        // 화면 구성요소가 들고 있는 뷰모델(SelectedEntityContextMenuViewModel / UnfoldButtonContainerViewModel)을 찾아 직접 접음
-        static IntPtr _vmEcm, _vmUnfold; static bool _vmWritten;
-        public static bool ViaViewModel(IntPtr ecm, IntPtr build)
+        // 화면 구성요소에서 출발해 참조를 따라가며(최대 3단계) 건설 메뉴의 뷰모델을 찾아 직접 접음
+        //  - UnfoldButtonContainerViewModel.IsOpen = false (메뉴 자체의 펼침 버튼)
+        //  - 없으면 SelectedEntityContextMenuViewModel.ToggleBuildMenu / ToggleFactionBuildMenu
+        static bool _vmWritten;
+        public static bool ViaViewModel(IntPtr ecm, IntPtr build, bool faction)
         {
-            if (ecm == IntPtr.Zero) return false;
-            // 선택이 바뀌면 뷰모델도 바뀌거나 사라지므로 매번 새로 찾음(접을 때만 실행)
-            _vmEcm = _vmUnfold = IntPtr.Zero;
-            FindViewModels(ecm, build);
-            if (_vmUnfold != IntPtr.Zero)
+            if (ecm == IntPtr.Zero || build == IntPtr.Zero) return false;
+            var sb = new StringBuilder();
+            IntPtr unfold = IntPtr.Zero, ctx = IntPtr.Zero;
+            var visited = new HashSet<IntPtr>();
+            int budget = 4000;
+            // 메뉴 쪽 구성요소 먼저(그 메뉴의 펼침 버튼을 찾기 위해), 그다음 상황 메뉴와 HUD 전체
+            var local = new List<IntPtr>(); Collect(build, 0, 4, local);
+            var global = new List<IntPtr>(); Collect(ecm, 0, 0, global); var hud = U.Parent(ecm); if (hud != IntPtr.Zero) Collect(hud, 0, 0, global);
+            foreach (var c in local) Walk(c, 0, visited, ref budget, ref unfold, ref ctx, true, sb, "메뉴");
+            if (unfold == IntPtr.Zero) foreach (var c in global) Walk(c, 0, visited, ref budget, ref unfold, ref ctx, false, sb, "상황");
+            if (ctx == IntPtr.Zero) foreach (var c in global) Walk(c, 0, visited, ref budget, ref unfold, ref ctx, false, sb, "상황");
+            if (!_vmWritten)
             {
-                var set = Il2Cpp.Method(Il2Cpp.il2cpp_object_get_class(_vmUnfold), "set_IsOpen", 1);
-                var get = Il2Cpp.Method(Il2Cpp.il2cpp_object_get_class(_vmUnfold), "get_IsOpen", 0);
+                _vmWritten = true;
+                try { File.WriteAllText(Path.Combine(Paths.BepInExRootPath, "buildmenu_viewmodels.txt"), sb.ToString(), Encoding.UTF8); } catch { }
+                Plugin.L.LogInfo($"건설 메뉴 뷰모델 찾기: 펼침버튼={unfold != IntPtr.Zero} 상황메뉴={ctx != IntPtr.Zero} 조사 {visited.Count}개");
+            }
+            if (unfold != IntPtr.Zero)
+            {
+                var k = Il2Cpp.il2cpp_object_get_class(unfold);
                 try
                 {
-                    var r = Il2Cpp.Invoke(get, _vmUnfold);
-                    if (r != IntPtr.Zero && *(byte*)Il2Cpp.il2cpp_object_unbox(r) != 0) { byte f = 0; Il2Cpp.Invoke(set, _vmUnfold, (IntPtr)(&f)); return true; }
+                    var r = Il2Cpp.Invoke(Il2Cpp.Method(k, "get_IsOpen", 0), unfold);
+                    if (r != IntPtr.Zero && *(byte*)Il2Cpp.il2cpp_object_unbox(r) != 0) { byte f = 0; Il2Cpp.Invoke(Il2Cpp.Method(k, "set_IsOpen", 1), unfold, (IntPtr)(&f)); return true; }
                 }
-                catch (Exception e) { Plugin.L.LogWarning("펼침 값 변경 실패: " + e.Message); _vmUnfold = IntPtr.Zero; }
+                catch (Exception e) { Plugin.L.LogWarning("펼침 값 변경 실패: " + e.Message); }
             }
-            if (_vmEcm != IntPtr.Zero)
+            if (ctx != IntPtr.Zero)
             {
-                var tog = Il2Cpp.Method(Il2Cpp.il2cpp_object_get_class(_vmEcm), "ToggleBuildMenu", 0);
-                try { Il2Cpp.Invoke(tog, _vmEcm); return tog != IntPtr.Zero; }
-                catch (Exception e) { Plugin.L.LogWarning("ToggleBuildMenu 실패: " + e.Message); _vmEcm = IntPtr.Zero; }
+                var m = Il2Cpp.Method(Il2Cpp.il2cpp_object_get_class(ctx), faction ? "ToggleFactionBuildMenu" : "ToggleBuildMenu", 0);
+                if (m != IntPtr.Zero) { try { Il2Cpp.Invoke(m, ctx); return true; } catch (Exception e) { Plugin.L.LogWarning("건설 메뉴 토글 실패: " + e.Message); } }
             }
             return false;
         }
-        public static void ForgetViewModels() { _vmEcm = _vmUnfold = IntPtr.Zero; }
 
-        static void FindViewModels(IntPtr ecm, IntPtr build)
+        // tr 과 자식들(depth 까지)의 MonoBehaviour 구성요소 모으기
+        static void Collect(IntPtr tr, int d, int maxD, List<IntPtr> outList)
         {
-            var sb = new StringBuilder();
-            foreach (var (root, kids) in new[] { (ecm, false), (U.Parent(ecm), false), (build, true) })
+            if (tr == IntPtr.Zero || outList.Count > 300) return;
+            var arr = Comps(tr, false);
+            int n = Il2Cpp.ArrayLength(arr);
+            for (int i = 0; i < n; i++) { var c = Il2Cpp.ArrayGet(arr, i); if (c != IntPtr.Zero) outList.Add(c); }
+            if (d >= maxD) return;
+            int cn = U.ChildCount(tr);
+            for (int i = 0; i < cn && i < 40; i++) Collect(U.Child(tr, i), d + 1, maxD, outList);
+        }
+
+        static void Walk(IntPtr o, int depth, HashSet<IntPtr> visited, ref int budget, ref IntPtr unfold, ref IntPtr ctx, bool wantUnfold, StringBuilder sb, string tag)
+        {
+            if (o == IntPtr.Zero || budget-- <= 0 || !visited.Add(o)) return;
+            var ok = Il2Cpp.il2cpp_object_get_class(o);
+            if (ok == IntPtr.Zero) return;
+            var cn = Marshal.PtrToStringUTF8(Il2Cpp.il2cpp_class_get_name(ok)) ?? "";
+            if (cn == "UnfoldButtonContainerViewModel") { sb.AppendLine($"[{tag}] {new string(' ', depth * 2)}{cn}"); if (wantUnfold && unfold == IntPtr.Zero) unfold = o; return; }
+            if (cn == "SelectedEntityContextMenuViewModel") { sb.AppendLine($"[{tag}] {new string(' ', depth * 2)}{cn}"); if (ctx == IntPtr.Zero) ctx = o; }
+            if (depth >= 3 || cn == "String" || cn.EndsWith("[]")) return;
+            if (depth <= 1) sb.AppendLine($"[{tag}] {new string(' ', depth * 2)}{cn}");
+            for (var k = ok; k != IntPtr.Zero; k = Il2Cpp.il2cpp_class_get_parent(k))
             {
-                var arr = Comps(root, kids);
-                int n = Il2Cpp.ArrayLength(arr);
-                for (int i = 0; i < n; i++)
+                var kn = Marshal.PtrToStringUTF8(Il2Cpp.il2cpp_class_get_name(k));
+                if (kn == "MonoBehaviour" || kn == "Object" && k != ok) break;   // 유니티 기본 클래스 필드는 건너뜀
+                IntPtr it = IntPtr.Zero, f;
+                while ((f = Il2Cpp.il2cpp_class_get_fields(k, ref it)) != IntPtr.Zero)
                 {
-                    var c = Il2Cpp.ArrayGet(arr, i); if (c == IntPtr.Zero) continue;
-                    var ck = Il2Cpp.il2cpp_object_get_class(c);
-                    sb.AppendLine($"{U.PathOf(root)} (#{i}) : {Marshal.PtrToStringUTF8(Il2Cpp.il2cpp_class_get_name(ck))}");
-                    for (var k = ck; k != IntPtr.Zero; k = Il2Cpp.il2cpp_class_get_parent(k))
-                    {
-                        IntPtr it = IntPtr.Zero, f;
-                        while ((f = Il2Cpp.il2cpp_class_get_fields(k, ref it)) != IntPtr.Zero)
-                        {
-                            var tn = Marshal.PtrToStringUTF8(Il2Cpp.il2cpp_type_get_name(Il2Cpp.il2cpp_field_get_type(f))) ?? "";
-                            if (!tn.Contains("ViewModel")) continue;
-                            var ft = Il2Cpp.il2cpp_field_get_type(f);
-                            if ((Il2Cpp.il2cpp_field_get_flags(f) & 0x10) != 0) continue;              // 정적 필드 제외
-                            var fk = Il2Cpp.il2cpp_class_from_type(ft);
-                            if (fk == IntPtr.Zero || Il2Cpp.il2cpp_class_is_valuetype(fk)) continue;  // 참조형 필드만 읽음
-                            int off = Il2Cpp.il2cpp_field_get_offset(f);
-                            if (off < 16) continue;
-                            var v = *(IntPtr*)((byte*)c + off);
-                            string vn = v == IntPtr.Zero ? "null" : Marshal.PtrToStringUTF8(Il2Cpp.il2cpp_class_get_name(Il2Cpp.il2cpp_object_get_class(v)));
-                            sb.AppendLine($"    {Marshal.PtrToStringUTF8(Il2Cpp.il2cpp_field_get_name(f))} : {tn} = {vn}");
-                            if (v == IntPtr.Zero) continue;
-                            if (vn == "SelectedEntityContextMenuViewModel" && _vmEcm == IntPtr.Zero) _vmEcm = v;
-                            if (vn == "UnfoldButtonContainerViewModel" && root == build && _vmUnfold == IntPtr.Zero) _vmUnfold = v;
-                        }
-                    }
+                    if ((Il2Cpp.il2cpp_field_get_flags(f) & 0x10) != 0) continue;   // 정적
+                    var ft = Il2Cpp.il2cpp_field_get_type(f);
+                    var ftn = Marshal.PtrToStringUTF8(Il2Cpp.il2cpp_type_get_name(ft)) ?? "*";
+                    if (ftn.EndsWith("*") || ftn.EndsWith("&")) continue;              // 포인터 필드는 읽지 않음
+                    var fk = Il2Cpp.il2cpp_class_from_type(ft);
+                    if (fk == IntPtr.Zero || Il2Cpp.il2cpp_class_is_valuetype(fk)) continue;
+                    int off = Il2Cpp.il2cpp_field_get_offset(f);
+                    if (off < 16) continue;
+                    var v = *(IntPtr*)((byte*)o + off);
+                    if (v != IntPtr.Zero) Walk(v, depth + 1, visited, ref budget, ref unfold, ref ctx, wantUnfold, sb, tag);
                 }
             }
-            if (_vmWritten) return; _vmWritten = true;
-            try { File.WriteAllText(Path.Combine(Paths.BepInExRootPath, "buildmenu_viewmodels.txt"), sb.ToString(), Encoding.UTF8); } catch { }
-            Plugin.L.LogInfo($"건설 메뉴 뷰모델 찾기: 상황메뉴={_vmEcm != IntPtr.Zero} 펼침버튼={_vmUnfold != IntPtr.Zero} (buildmenu_viewmodels.txt)");
         }
 
         public static int Collapse()
