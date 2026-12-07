@@ -108,8 +108,23 @@ namespace DoW4ResourceBarMover
             }
         }
 
+        // Pre: 게임의 UI 갱신(레이아웃·마스크 잘림 영역 계산) 전에 한 번 배치 -> 잘림 영역이 새 위치 기준으로 계산돼 아이콘 잘림·깜빡임 방지
+        // 그 뒤 원래 갱신, 이어서 한 번 더 배치(레이아웃이 되돌린 것만 다시 맞춤)
+        internal static bool Pre;
         static void OnFrame(IntPtr mi)
         {
+            if (_frame > 0)
+            {
+                Pre = true;
+                try
+                {
+                    Safe("부대창", () => Grid.Tick(_frame));
+                    Safe("정보창", () => SidePanel.Tick(_frame));
+                    if (Plugin.Enabled.Value) Safe("자원창", () => Mover.Tick(_frame));
+                }
+                catch { }
+                finally { Pre = false; }
+            }
             _orig(mi);
             try
             {
@@ -317,7 +332,7 @@ namespace DoW4ResourceBarMover
                 if (v == null) return;
                 bool same = Math.Abs(v[0].x - _lastVc.x) < 0.5f && Math.Abs(v[0].y - _lastVc.y) < 0.5f && Math.Abs(v[2].x - _lastVc.z) < 0.5f;
                 _lastVc = new V3 { x = v[0].x, y = v[0].y, z = v[2].x };
-                _stable = same ? _stable + 1 : 0;
+                _stable = same ? _stable + (FrameHook.Pre ? 0 : 1) : 0;
                 if (_stable < 30 || v[1].y < 0 || v[0].y < -(v[1].y - v[0].y) * 0.2f) return;
                 if (!Init()) return;
             }
@@ -638,7 +653,7 @@ namespace DoW4ResourceBarMover
             bool vp = Visible(_prod), va = Visible(_agS), vn = _agN != IntPtr.Zero && U.ActiveInHierarchy(_agN);
             bool raw = vp || va || vn;
             // 전환 중 투명도가 오가며 상태가 왔다갔다 하지 않도록: 선택은 3프레임, 해제는 20프레임 연속일 때만 바꿈
-            if (raw != _selCand) { _selCand = raw; _selN = 0; } else if (_selN < 100) _selN++;
+            if (FrameHook.Pre) { } else if (raw != _selCand) { _selCand = raw; _selN = 0; } else if (_selN < 100) _selN++;
             if (_selN >= (raw ? 3 : 20)) _sel = raw;
             if (raw != _lastRaw) { _lastRaw = raw; _rawFlips++; }
             if (frame % 600 == 0) { if (_rawFlips > 6) Plugin.L.LogWarning($"진단: 선택 신호가 10초에 {_rawFlips}번 바뀜 (prod={vp} agS={va} agN={vn} fb={Visible(_fBuild)})"); _rawFlips = 0; }
@@ -1205,7 +1220,7 @@ namespace DoW4ResourceBarMover
     static class Diag
     {
         static readonly Dictionary<string, int> _n = new();
-        public static void Hit(string what) { _n.TryGetValue(what, out var v); _n[what] = v + 1; }
+        public static void Hit(string what) { if (FrameHook.Pre) return; _n.TryGetValue(what, out var v); _n[what] = v + 1; }
         public static void Report(int frame)
         {
             if (frame % 600 != 0) return;
