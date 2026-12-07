@@ -934,31 +934,31 @@ namespace DoW4ResourceBarMover
             if (_collapseAt >= 0 && frame >= _collapseAt)
             {
                 _collapseAt = -1;
-                if (SidePanel.UnitBuildOpen && SidePanel.UnitBuildExpanded && frame - _sentAt > 20)
+                if (SidePanel.UnitBuildOpen && SidePanel.UnitBuildExpanded && Environment.TickCount64 - _sentMs > 300)
                 {
-                    _sentAt = frame;
-                    // 1순위: 게임의 '건설 메뉴 표시' 값을 직접 끔. 안 되면 건설 메뉴 키를 대신 누름
-                    int n = 0;
-                    foreach (var m in SidePanel.ExpandedMenus()) if (BuildMenuApi.ClickTitle(m)) n = -3;
-                    if (n == 0) n = BuildMenuApi.Collapse();
-                    if (n == 0 && BuildMenuApi.ViaViewModel(SidePanel.Ecm, SidePanel.UnitBuild, SidePanel.ShownIsFaction)) n = -2;
-                    if (n == 0 && BuildMenuApi.ClickUnfold(SidePanel.UnitBuild)) n = -1;
-                    if (n == 0)
-                    {
-                        keybd_event((byte)_toggleVk, 0, 0, UIntPtr.Zero);
-                        keybd_event((byte)_toggleVk, 0, 2, UIntPtr.Zero);
-                    }
-                    Plugin.L.LogInfo(n > 0 ? $"건설 메뉴 접음(게임 값 {n}개 변경)" : n < 0 ? n == -2 ? n == -3 ? "건설 메뉴 접음(제목줄 버튼)" : "건설 메뉴 접음(게임 화면 데이터 직접)" : "건설 메뉴 접기: 접기 버튼 클릭" : "건설 메뉴 접기: 키 입력으로 시도");
-                    _tries++;
+                    // 방법을 차례로 시도하고, 실제로 접힌 방법을 기억해 다음부터 먼저 씀
+                    //  0: 게임의 건설 메뉴 토글(B키가 하는 일) 직접 호출  1: B키 누름(몇 프레임 유지)  2: 제목줄 버튼
+                    int method = (_good >= 0 ? _good : 0 + _tries) % 3;
+                    if (_good >= 0 && _tries > 0) method = (_good + _tries) % 3;
+                    bool done = false;
+                    if (method == 0) done = BuildMenuApi.ViaViewModel(SidePanel.Ecm, SidePanel.UnitBuild, SidePanel.ShownIsFaction);
+                    if (method == 2) foreach (var m in SidePanel.ExpandedMenus()) done |= BuildMenuApi.ClickTitle(m);
+                    if (method == 1 || !done) { method = 1; keybd_event((byte)_toggleVk, 0, 0, UIntPtr.Zero); _keyUpAt = frame + 4; }
+                    _lastMethod = method; _sentMs = Environment.TickCount64; _checkPending = true; _tries++;
+                    Plugin.L.LogInfo("건설 메뉴 접기 시도: " + (method == 0 ? "게임 토글 호출" : method == 1 ? "B키" : "제목줄 버튼"));
                 }
             }
-            // 접기 키를 보냈는데 여전히 펼쳐져 있으면 한 번 더(최대 2번)
-            if (_sentAt > 0 && frame - _sentAt == 30)
+            if (_keyUpAt >= 0 && frame >= _keyUpAt) { _keyUpAt = -1; keybd_event((byte)_toggleVk, 0, 2, UIntPtr.Zero); }
+            // 0.7초 뒤 확인: 접혔으면 그 방법을 기억, 아니면 다음 방법으로 재시도(최대 3번)
+            if (_checkPending && Environment.TickCount64 - _sentMs > 700)
             {
-                if (SidePanel.UnitBuildExpanded && _tries < 2) Schedule(frame, 1, "재시도");
-                else _tries = 0;
+                _checkPending = false;
+                if (!SidePanel.UnitBuildExpanded) { if (_good != _lastMethod) Plugin.L.LogInfo("건설 메뉴 접기 성공 방법 기억: " + _lastMethod); _good = _lastMethod; _tries = 0; }
+                else if (_tries < 3) Schedule(frame, 1, "재시도");
+                else { _tries = 0; Plugin.L.LogWarning("건설 메뉴 접기 3번 실패"); }
             }
         }
+        static int _good = -1, _lastMethod, _keyUpAt = -1; static long _sentMs; static bool _checkPending;
         static void Schedule(int frame, int delay, string why)
         {
             _collapseAt = frame + delay;
@@ -1114,6 +1114,11 @@ namespace DoW4ResourceBarMover
                 _vmWritten = true;
                 try { File.WriteAllText(Path.Combine(Paths.BepInExRootPath, "buildmenu_viewmodels.txt"), sb.ToString(), Encoding.UTF8); } catch { }
                 Plugin.L.LogInfo($"건설 메뉴 뷰모델 찾기: 펼침버튼={unfold != IntPtr.Zero} 상황메뉴={ctx != IntPtr.Zero} 조사 {visited.Count}개");
+            }
+            if (ctx != IntPtr.Zero)
+            {
+                var tm = Il2Cpp.Method(Il2Cpp.il2cpp_object_get_class(ctx), faction ? "ToggleFactionBuildMenu" : "ToggleBuildMenu", 0);
+                if (tm != IntPtr.Zero) { try { Il2Cpp.Invoke(tm, ctx); return true; } catch (Exception e) { Plugin.L.LogWarning("건설 메뉴 토글 실패: " + e.Message); } }
             }
             if (unfold != IntPtr.Zero)
             {
