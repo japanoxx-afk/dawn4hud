@@ -676,9 +676,11 @@ namespace DoW4ResourceBarMover
             if (_tip == IntPtr.Zero) _tip = U.FindChild(_t, "ContextMenuTooltip_UIArt");
             if (_tip != IntPtr.Zero && U.ActiveInHierarchy(_tip))
             {
+                // 정보·명령 칸 위에 뜬 설명창만 위로 올림(가로 위치는 그대로). 건설 메뉴 설명창은 건드리지 않음
                 var tc = U.WorldCorners(_tip);
                 float wantB = top + insB + 8 * k;
-                if (tc != null && tc[0].y < wantB) U.MoveTo(_tip, x1 - insL, wantB);
+                bool overCols = tc != null && tc[0].x < right + insL && tc[2].x > x1 - insL;
+                if (overCols && tc[0].y < wantB - 0.5f) { Diag.Hit("위치:설명창"); var q = U.GetVec3(_tip, "get_position"); q.y += wantB - tc[0].y; U.SetVec3(_tip, "set_position", q); }
             }
         }
 
