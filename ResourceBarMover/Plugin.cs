@@ -1060,7 +1060,7 @@ namespace DoW4ResourceBarMover
                 {
                     var c = Il2Cpp.ArrayGet(arr, i); if (c == IntPtr.Zero) continue;
                     var ck = Il2Cpp.il2cpp_object_get_class(c);
-                    sb.AppendLine($"{U.PathOf(c)} : {Marshal.PtrToStringUTF8(Il2Cpp.il2cpp_class_get_name(ck))}");
+                    sb.AppendLine($"{U.PathOf(root)} (#{i}) : {Marshal.PtrToStringUTF8(Il2Cpp.il2cpp_class_get_name(ck))}");
                     for (var k = ck; k != IntPtr.Zero; k = Il2Cpp.il2cpp_class_get_parent(k))
                     {
                         IntPtr it = IntPtr.Zero, f;
@@ -1068,8 +1068,12 @@ namespace DoW4ResourceBarMover
                         {
                             var tn = Marshal.PtrToStringUTF8(Il2Cpp.il2cpp_type_get_name(Il2Cpp.il2cpp_field_get_type(f))) ?? "";
                             if (!tn.Contains("ViewModel")) continue;
+                            var ft = Il2Cpp.il2cpp_field_get_type(f);
+                            if ((Il2Cpp.il2cpp_field_get_flags(f) & 0x10) != 0) continue;              // 정적 필드 제외
+                            var fk = Il2Cpp.il2cpp_class_from_type(ft);
+                            if (fk == IntPtr.Zero || Il2Cpp.il2cpp_class_is_valuetype(fk)) continue;  // 참조형 필드만 읽음
                             int off = Il2Cpp.il2cpp_field_get_offset(f);
-                            if (off <= 0) continue;   // 정적 필드 제외
+                            if (off < 16) continue;
                             var v = *(IntPtr*)((byte*)c + off);
                             string vn = v == IntPtr.Zero ? "null" : Marshal.PtrToStringUTF8(Il2Cpp.il2cpp_class_get_name(Il2Cpp.il2cpp_object_get_class(v)));
                             sb.AppendLine($"    {Marshal.PtrToStringUTF8(Il2Cpp.il2cpp_field_get_name(f))} : {tn} = {vn}");
@@ -1390,6 +1394,9 @@ namespace DoW4ResourceBarMover
         [DllImport(GA)] public static extern IntPtr il2cpp_array_new(IntPtr elemClass, UIntPtr len);
         [DllImport(GA)] public static extern IntPtr il2cpp_object_get_class(IntPtr o);
         [DllImport(GA)] public static extern IntPtr il2cpp_object_new(IntPtr k);
+        [DllImport(GA)] public static extern int il2cpp_field_get_flags(IntPtr f);
+        [DllImport(GA)] public static extern IntPtr il2cpp_class_from_type(IntPtr t);
+        [DllImport(GA)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool il2cpp_class_is_valuetype(IntPtr k);
 
         public const int ArrayDataOffset = 32; // klass, monitor, bounds, max_length
         static List<IntPtr> _images;
