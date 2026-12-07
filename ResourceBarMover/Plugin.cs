@@ -536,11 +536,19 @@ namespace DoW4ResourceBarMover
         }
         internal static bool ShownIsFaction => Shown != IntPtr.Zero && Shown == _fBuild;
         // 펼침 여부: 메뉴 전체 높이가 제목줄보다 확실히 크면 펼친 것
-        internal static bool UnitBuildExpanded
+        internal static bool UnitBuildExpanded => ExpandedMenus().Count > 0;
+        // 보이는 건설 메뉴(일꾼 B 메뉴, 진영 건설 메뉴) 중 펼쳐진 것들
+        internal static List<IntPtr> ExpandedMenus()
         {
-            get
+            var l = new List<IntPtr>();
+            if (_t == IntPtr.Zero) return l;
+            foreach (var m in new[] { _uBuild, _fBuild })
+                if (m != IntPtr.Zero && U.Alive(m) && U.ActiveInHierarchy(m) && Alpha(m) > 0.5f && IsExpanded(m)) l.Add(m);
+            return l;
+        }
+        static bool IsExpanded(IntPtr b)
+        {
             {
-                var b = Shown; if (b == IntPtr.Zero) return false;
                 var title = U.FindChild(b, "GenericTitleBlockToggle");
                 var bc = U.WorldCorners(b); if (bc == null) return false;
                 if (title == IntPtr.Zero)
@@ -556,6 +564,7 @@ namespace DoW4ResourceBarMover
         internal static IntPtr Ecm => _t;
         internal static V3[] UnitBuildRect() { var b = Shown; return b == IntPtr.Zero ? null : U.WorldCorners(b); }
         internal static bool UnitBuildOpen => Shown != IntPtr.Zero;
+        internal static bool IsFaction(IntPtr m) => m == _fBuild;
         internal static void Reset() { _t = IntPtr.Zero; _factionBuildSeen = false; _touched = false; _art.Clear(); _artInset.Clear(); }
 
         static float Alpha(IntPtr tr)
@@ -891,6 +900,7 @@ namespace DoW4ResourceBarMover
             return x >= c[0].x && x <= c[2].x && y >= c[0].y && y <= c[2].y;
         }
 
+        static bool _wasExp; static int _userOpen = -1000;
         public static void Tick(int frame)
         {
             if (!Plugin.AutoCollapse.Value) return;
@@ -904,6 +914,11 @@ namespace DoW4ResourceBarMover
             bool lClick = l && !_lDown, rClick = r && !_rDown, escHit = esc && !_escDown;
             _lDown = l; _rDown = r; _escDown = esc;
             var bc = SidePanel.UnitBuildRect();
+
+            // 사용자가 직접 펼친 것(B키, 제목줄 클릭)이 아닌데 펼쳐지면(유닛 선택 때 게임이 펼침) 바로 접음
+            if (Pressed(_toggleVk) || (!expanded && lClick && MouseOver(bc))) _userOpen = frame;
+            if (expanded && !_wasExp && frame - _userOpen > 20) Schedule(frame, 2, "선택 시 자동 펼침");
+            _wasExp = expanded;
 
             if (expanded)
             {
@@ -923,7 +938,9 @@ namespace DoW4ResourceBarMover
                 {
                     _sentAt = frame;
                     // 1순위: 게임의 '건설 메뉴 표시' 값을 직접 끔. 안 되면 건설 메뉴 키를 대신 누름
-                    int n = BuildMenuApi.Collapse();
+                    int n = 0;
+                    foreach (var m in SidePanel.ExpandedMenus()) if (BuildMenuApi.ClickTitle(m)) n = -3;
+                    if (n == 0) n = BuildMenuApi.Collapse();
                     if (n == 0 && BuildMenuApi.ViaViewModel(SidePanel.Ecm, SidePanel.UnitBuild, SidePanel.ShownIsFaction)) n = -2;
                     if (n == 0 && BuildMenuApi.ClickUnfold(SidePanel.UnitBuild)) n = -1;
                     if (n == 0)
@@ -931,7 +948,7 @@ namespace DoW4ResourceBarMover
                         keybd_event((byte)_toggleVk, 0, 0, UIntPtr.Zero);
                         keybd_event((byte)_toggleVk, 0, 2, UIntPtr.Zero);
                     }
-                    Plugin.L.LogInfo(n > 0 ? $"건설 메뉴 접음(게임 값 {n}개 변경)" : n < 0 ? n == -2 ? "건설 메뉴 접음(게임 화면 데이터 직접)" : "건설 메뉴 접기: 접기 버튼 클릭" : "건설 메뉴 접기: 키 입력으로 시도");
+                    Plugin.L.LogInfo(n > 0 ? $"건설 메뉴 접음(게임 값 {n}개 변경)" : n < 0 ? n == -2 ? n == -3 ? "건설 메뉴 접음(제목줄 버튼)" : "건설 메뉴 접음(게임 화면 데이터 직접)" : "건설 메뉴 접기: 접기 버튼 클릭" : "건설 메뉴 접기: 키 입력으로 시도");
                     _tries++;
                 }
             }
@@ -1027,6 +1044,32 @@ namespace DoW4ResourceBarMover
             }
             if (!_compsLogged) { _compsLogged = true; Plugin.L.LogInfo("접기 버튼 구성요소: " + string.Join(", ", names)); }
             return clicked;
+        }
+
+        // 메뉴 제목줄(GenericTitleBlockToggle)의 Button.onClick 을 실행 = 사용자가 제목줄을 클릭한 것과 같음
+        public static bool ClickTitle(IntPtr menu)
+        {
+            var title = U.FindChild(menu, "GenericTitleBlockToggle");
+            if (title == IntPtr.Zero) { Once("notitle" + U.Name(menu), "제목줄 없음: " + U.Name(menu)); return false; }
+            var comps = new List<IntPtr>(); Collect(title, 0, 4, comps);
+            foreach (var c in comps)
+            {
+                var k = Il2Cpp.il2cpp_object_get_class(c);
+                if (Marshal.PtrToStringUTF8(Il2Cpp.il2cpp_class_get_name(k)) != "Button") continue;
+                try
+                {
+                    var ev = Il2Cpp.Invoke(Il2Cpp.Method(k, "get_onClick", 0), c);
+                    if (ev == IntPtr.Zero) continue;
+                    var inv = Il2Cpp.Method(Il2Cpp.il2cpp_object_get_class(ev), "Invoke", 0);
+                    if (inv == IntPtr.Zero) continue;
+                    Il2Cpp.Invoke(inv, ev);
+                    Plugin.L.LogInfo("제목줄 버튼 실행: " + U.Name(menu));
+                    return true;
+                }
+                catch (Exception e) { Plugin.L.LogWarning("제목줄 버튼 실행 실패: " + e.Message); }
+            }
+            Once("nobtn" + U.Name(menu), "제목줄 버튼 없음: " + U.Name(menu));
+            return false;
         }
 
         static readonly HashSet<string> _once = new();
