@@ -251,7 +251,26 @@ function Apply-DesiredLayout {
 function Test-GameRunning { [bool](Get-Process -Name 'DawnOfWar4' -ErrorAction SilentlyContinue) }
 
 # ---------------- 자원창 이동 패치 (BepInEx + ResourceBarMover) ----------------
-$GameExeDir = 'C:\Program Files (x86)\Steam\steamapps\common\DawnOfWar4\DawnOfWar4'
+# 게임 폴더 자동 찾기: Steam 설치 경로와 모든 Steam 라이브러리(libraryfolders.vdf)를 확인
+function Find-GameExeDir {
+    $roots = New-Object System.Collections.Generic.List[string]
+    foreach ($k in 'HKCU:\Software\Valve\Steam', 'HKLM:\SOFTWARE\WOW6432Node\Valve\Steam', 'HKLM:\SOFTWARE\Valve\Steam') {
+        try { $v = Get-ItemProperty $k -ErrorAction Stop; foreach ($n in 'SteamPath', 'InstallPath') { if ($v.$n) { $roots.Add(($v.$n -replace '/', '\')) } } } catch { }
+    }
+    $roots.Add('C:\Program Files (x86)\Steam')
+    $libs = New-Object System.Collections.Generic.List[string]
+    foreach ($r in $roots | Select-Object -Unique) {
+        $libs.Add($r)
+        $vdf = Join-Path $r 'steamapps\libraryfolders.vdf'
+        if (Test-Path $vdf) { foreach ($m in [regex]::Matches((Get-Content $vdf -Raw), '"path"\s+"([^"]+)"')) { $libs.Add(($m.Groups[1].Value -replace '\\\\', '\')) } }
+    }
+    foreach ($l in $libs | Select-Object -Unique) {
+        $d = Join-Path $l 'steamapps\common\DawnOfWar4\DawnOfWar4'
+        if (Test-Path (Join-Path $d 'DawnOfWar4.exe')) { return $d }
+    }
+    return 'C:\Program Files (x86)\Steam\steamapps\common\DawnOfWar4\DawnOfWar4'
+}
+$GameExeDir = Find-GameExeDir
 $ModPack = Join-Path $PSScriptRoot 'mods\BepInEx_pack'
 $ModSettingsFile = Join-Path $PSScriptRoot 'DoW4_ModSettings.json'
 $ModTopLevel = @('BepInEx', 'dotnet', '.doorstop_version', 'changelog.txt', 'doorstop_config.ini', 'winhttp.dll')
