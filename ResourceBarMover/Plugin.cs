@@ -138,6 +138,8 @@ namespace DoW4ResourceBarMover
                 if (Plugin.Enabled.Value) Safe("자원창", () => Mover.Tick(_frame));
                 Safe("건설키", () => BuildKeys.Tick(_frame));
                 Safe("메뉴접기", () => BuildMenuAuto.Tick(_frame));
+                // 게임 레이아웃이 창을 원래 자리로 되돌린 상태로 마스크 잘림(Cull)을 계산해 두므로, 우리가 다시 옮긴 뒤 잘림을 한 번 더 계산(마우스오버 때 내용이 사라지는 깜빡임 방지)
+                Safe("잘림", () => U.Recull());
                 Diag.Report(_frame);
             }
             catch (Exception e)
@@ -1396,6 +1398,19 @@ namespace DoW4ResourceBarMover
             if (go == IntPtr.Zero) return false;
             var r = Il2Cpp.Invoke(M("UnityEngine", "GameObject", "get_activeSelf", 0), go);
             return r != IntPtr.Zero && *(byte*)Il2Cpp.il2cpp_object_unbox(r) != 0;
+        }
+        static IntPtr _cullInst, _cullM; static bool _cullTried;
+        public static void Recull()
+        {
+            if (!_cullTried)
+            {
+                _cullTried = true;
+                var k = Il2Cpp.Class("UnityEngine.UI", "ClipperRegistry");
+                _cullInst = Il2Cpp.Invoke(Il2Cpp.Method(k, "get_instance", 0), IntPtr.Zero);
+                _cullM = Il2Cpp.Method(k, "Cull", 0);
+                Plugin.L.LogInfo($"마스크 다시 계산 준비: {_cullInst != IntPtr.Zero && _cullM != IntPtr.Zero}");
+            }
+            if (_cullInst != IntPtr.Zero && _cullM != IntPtr.Zero) Il2Cpp.Invoke(_cullM, _cullInst);
         }
         public static IntPtr FindAllOfClass(IntPtr k)
         {
