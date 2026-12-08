@@ -8,6 +8,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# 창 없이 실행되므로, 예상치 못한 오류는 메시지 창으로 알림(조용히 꺼지지 않도록)
+trap { try { Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.MessageBox]::Show("런처 오류: $_
+위치: $($_.InvocationInfo.PositionMessage)", 'DoW4 런처') | Out-Null } catch { }; break }
 $AppId = '2272360'
 $Docs = [Environment]::GetFolderPath('MyDocuments')
 if (-not $SettingsDir) {
@@ -122,7 +125,8 @@ function New-BindingRow($id, $action, $path, $defaultPath, [bool]$inPreset) {
 }
 function Read-Bindings {
     $preset = @{}
-    foreach ($b in ([IO.File]::ReadAllText($PresetFile) | ConvertFrom-Json).bindings) { $preset[$b.id] = $b }
+    # 게임에서 단축키를 한 번도 바꾸지 않은 PC에는 이 파일이 없음 -> 기본값만 사용
+    if (Test-Path $PresetFile) { foreach ($b in ([IO.File]::ReadAllText($PresetFile) | ConvertFrom-Json).bindings) { $preset[$b.id] = $b } }
     $rows = New-Object System.Collections.ArrayList
     $seen = @{}
     if (Test-Path $DefaultsFile) {
@@ -187,6 +191,7 @@ function Set-PathInText([string]$text, [string]$id, [string]$newPath, [string]$f
 }
 
 function Save-Bindings($bindings) {
+    if (-not (Test-Path $PresetFile)) { New-Item -ItemType Directory -Force (Split-Path $PresetFile -Parent) | Out-Null; [IO.File]::WriteAllText($PresetFile, '{"bindings":[]}', $Utf8NoBom) }
     $text = [IO.File]::ReadAllText($PresetFile)
     $added = @()
     foreach ($b in @($bindings | Where-Object { $_.Path -ne $_.OriginalPath })) {
@@ -268,15 +273,23 @@ function Find-GameExeDir {
         $d = Join-Path $l 'steamapps\common\DawnOfWar4\DawnOfWar4'
         if (Test-Path (Join-Path $d 'DawnOfWar4.exe')) { return $d }
     }
-    return 'C:\Program Files (x86)\Steam\steamapps\common\DawnOfWar4\DawnOfWar4'
+    return $null
 }
-$GameExeDir = Find-GameExeDir
+# 사용자가 고른 폴더(게임 폴더 또는 그 안의 DawnOfWar4 폴더)를 실행 파일 폴더로 바꿈
+function Resolve-GameExeDir([string]$dir) {
+    if (-not $dir) { return $null }
+    foreach ($d in @($dir, (Join-Path $dir 'DawnOfWar4'))) { if (Test-Path (Join-Path $d 'DawnOfWar4.exe')) { return $d } }
+    return $null
+}
+function Set-GameDir([string]$d) {
+    $script:GameExeDir = $d
+    $script:ModCfg = if ($d) { Join-Path $d 'BepInEx\config\seo.dow4.resourcebarmover.cfg' } else { $null }
+}
 $ModPack = Join-Path $PSScriptRoot 'mods\BepInEx_pack'
 $ModSettingsFile = Join-Path $PSScriptRoot 'DoW4_ModSettings.json'
 $ModTopLevel = @('BepInEx', 'dotnet', '.doorstop_version', 'changelog.txt', 'doorstop_config.ini', 'winhttp.dll')
-$ModCfg = Join-Path $GameExeDir 'BepInEx\config\seo.dow4.resourcebarmover.cfg'
 
-function Test-ModInstalled { (Test-Path (Join-Path $GameExeDir 'winhttp.dll')) -and (Test-Path (Join-Path $GameExeDir 'BepInEx\patchers\ResourceBarMover.dll')) }
+function Test-ModInstalled { [bool]$GameExeDir -and (Test-Path (Join-Path $GameExeDir 'winhttp.dll')) -and (Test-Path (Join-Path $GameExeDir 'BepInEx\patchers\ResourceBarMover.dll')) }
 
 function Get-ModSettings {
     $s = [ordered]@{ Enabled = $true; TargetPath = ''; AnchorPath = ''; OffsetX = 0; OffsetY = 6; GridEnabled = $true; GridColumns = 10; GridRowGap = 4; SideEnabled = $true }
@@ -288,7 +301,7 @@ function Get-ModSettings {
 
 function Save-ModSettings($s) {
     [IO.File]::WriteAllText($ModSettingsFile, ($s | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
-    if (Test-Path (Split-Path $ModCfg -Parent)) {
+    if ($ModCfg -and (Test-Path (Split-Path $ModCfg -Parent))) {
         $inv = [Globalization.CultureInfo]::InvariantCulture
         $cfg = @(
             '## DoW4 ResourceBar Mover (런처가 작성)', '', '[Debug]', 'ClassDump = false', '',
@@ -309,8 +322,12 @@ function Save-ModSettings($s) {
     }
 }
 
+$savedDir = Resolve-GameExeDir ([string](Get-ModSettings).GameDir)
+Set-GameDir $(if ($savedDir) { $savedDir } else { Find-GameExeDir })
+
 function Install-Mod {
     if (Test-GameRunning) { throw '게임을 종료한 뒤 설치하세요.' }
+    if (-not $GameExeDir -or -not (Test-Path (Join-Path $GameExeDir 'DawnOfWar4.exe'))) { throw "게임 폴더를 찾지 못했습니다. [게임 폴더 선택]으로 Dawn of War 4 설치 폴더를 지정하세요." }
     if (-not (Test-Path $ModPack)) { throw "패치 파일이 없습니다: $ModPack" }
     if (-not (Test-ModInstalled)) {
         foreach ($n in $ModTopLevel) {
@@ -324,6 +341,7 @@ function Install-Mod {
 
 function Remove-Mod {
     if (Test-GameRunning) { throw '게임을 종료한 뒤 제거하세요.' }
+    if (-not $GameExeDir) { throw '게임 폴더를 먼저 지정하세요.' }
     foreach ($n in $ModTopLevel) {
         $p = Join-Path $GameExeDir $n
         if (Test-Path $p) { Remove-Item $p -Recurse -Force }
@@ -592,7 +610,7 @@ $tabMod = New-Object Windows.Forms.TabPage; $tabMod.Text = 'HUD 패치'
 $tabs.TabPages.Add($tabMod)
 
 $lblMod = New-Object Windows.Forms.Label
-$lblMod.Location = '20,15'; $lblMod.Size = '840,95'
+$lblMod.Location = '20,15'; $lblMod.Size = '840,78'
 $lblMod.Text = "좌상단 자원창을 부대창 위 왼쪽으로 옮기는 화면 표시 패치입니다. (BepInEx 모드 로더 + ResourceBarMover)`r`n게임 원본 파일은 덮어쓰지 않고 파일을 추가만 하며, '제거'를 누르면 추가한 파일을 모두 지웁니다.`r`n주의: 멀티플레이 파일 검사에 걸리지 않는다고 보장할 수 없습니다. 게임 업데이트 후 문제가 생기면 먼저 제거하세요."
 $tabMod.Controls.Add($lblMod)
 
@@ -601,11 +619,27 @@ $lblModState.Location = '20,115'; $lblModState.Size = '840,24'
 $lblModState.Font = New-Object Drawing.Font('맑은 고딕', 10, [Drawing.FontStyle]::Bold)
 $tabMod.Controls.Add($lblModState)
 
-function Update-ModState { $lblModState.Text = if (Test-ModInstalled) { '상태: 설치됨' } else { '상태: 설치 안 됨' } }
+function Update-ModState {
+    $st = if (Test-ModInstalled) { '상태: 설치됨' } elseif (-not $GameExeDir) { '상태: 게임 폴더를 찾지 못함 → [게임 폴더 선택]을 누르세요' } else { '상태: 설치 안 됨' }
+    $lblModState.Text = $st
+    $lblGameDir.Text = '게임 폴더: ' + $(if ($GameExeDir) { $GameExeDir } else { '(찾지 못함)' })
+}
 
 $btnModInstall = New-Object Windows.Forms.Button; $btnModInstall.Location = '20,145'; $btnModInstall.Size = '200,36'; $btnModInstall.Text = '패치 설치'
 $btnModRemove = New-Object Windows.Forms.Button; $btnModRemove.Location = '230,145'; $btnModRemove.Size = '200,36'; $btnModRemove.Text = '패치 제거 (원래대로)'
-$tabMod.Controls.AddRange(@($btnModInstall, $btnModRemove))
+$btnGameDir = New-Object Windows.Forms.Button; $btnGameDir.Location = '440,145'; $btnGameDir.Size = '200,36'; $btnGameDir.Text = '게임 폴더 선택'
+$lblGameDir = New-Object Windows.Forms.Label; $lblGameDir.Location = '20,95'; $lblGameDir.Size = '840,20'
+$tabMod.Controls.AddRange(@($btnModInstall, $btnModRemove, $btnGameDir, $lblGameDir))
+$btnGameDir.Add_Click({
+    $dlg = New-Object Windows.Forms.FolderBrowserDialog
+    $dlg.Description = 'Dawn of War 4 설치 폴더(DawnOfWar4.exe 가 있는 폴더 또는 그 상위 폴더)를 고르세요'
+    if ($dlg.ShowDialog($form) -ne 'OK') { return }
+    $d = Resolve-GameExeDir $dlg.SelectedPath
+    if (-not $d) { Show-Info "그 폴더에서 DawnOfWar4.exe 를 찾지 못했습니다.`r`n$($dlg.SelectedPath)"; return }
+    Set-GameDir $d
+    $s = Get-ModSettings; $s.GameDir = $d; Save-ModSettings $s
+    Update-ModState
+})
 
 $ms = Get-ModSettings
 $modFields = @{}
