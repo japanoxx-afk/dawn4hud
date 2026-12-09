@@ -1,0 +1,31 @@
+{
+    "version":  "2026.12.9.1",
+    "notes":  "부대창이 가끔 깨지던 문제 수정, 런처 자동 업데이트 추가",
+    "files":  [
+                  {
+                      "url":  "dist/DoW4Launcher.ps1",
+                      "dst":  "DoW4Launcher.ps1",
+                      "sha256":  "9ce3cb78ee3a7ccce8563d1855b53d42ad833e4a3931ea378b9e7aeb485636ac"
+                  },
+                  {
+                      "url":  "dist/DoW4Launcher.bat",
+                      "dst":  "DoW4Launcher.bat",
+                      "sha256":  "4419e3ddebd8dbceb0818d04e8cbb1ec11c0496945004f8216ab561c568ec843"
+                  },
+                  {
+                      "url":  "dist/DoW4_DefaultBindings.json",
+                      "dst":  "DoW4_DefaultBindings.json",
+                      "sha256":  "1541f0bd5627978481922168b0be8fed4e511e966ce67295557cd7dc89a0d70d"
+                  },
+                  {
+                      "url":  "dist/pack/BepInEx_pack/BepInEx/patchers/ResourceBarMover.dll",
+                      "dst":  "mods\\BepInEx_pack\\BepInEx\\patchers\\ResourceBarMover.dll",
+                      "sha256":  "acf41b75c5539405733c69f19cca8485d3647e3a9f11e926a2852501bc896821"
+                  },
+                  {
+                      "url":  "dist/pack/BepInEx_pack/BepInEx/config/DoW4_DefaultBindings.json",
+                      "dst":  "mods\\BepInEx_pack\\BepInEx\\config\\DoW4_DefaultBindings.json",
+                      "sha256":  "1541f0bd5627978481922168b0be8fed4e511e966ce67295557cd7dc89a0d70d"
+                  }
+              ]
+}

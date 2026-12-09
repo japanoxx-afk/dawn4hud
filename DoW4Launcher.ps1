@@ -378,6 +378,67 @@ if ($NoGui) { return }
 
 # ======================= GUI =======================
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+
+# ---------------- 자동 업데이트 (GitHub: japanoxx-afk/dawn4hud, main 브랜치 dist 폴더) ----------------
+$UpdateBase = 'https://raw.githubusercontent.com/japanoxx-afk/dawn4hud/main/'
+function Invoke-UpdateCheck {
+    $remote = $null
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $wc = New-Object Net.WebClient; $wc.Encoding = [Text.Encoding]::UTF8; $wc.Headers['User-Agent'] = 'DoW4Launcher'
+        $remote = $wc.DownloadString($UpdateBase + 'dist/version.json?t=' + [DateTime]::UtcNow.Ticks) | ConvertFrom-Json
+    } catch { return }   # 인터넷이 없거나 GitHub 에 닿지 않으면 조용히 넘어감
+    $localFile = Join-Path $PSScriptRoot 'version.json'
+    $localVer = [version]'0.0'
+    if (Test-Path $localFile) { try { $localVer = [version](([IO.File]::ReadAllText($localFile, [Text.Encoding]::UTF8) | ConvertFrom-Json).version) } catch { } }
+    if ([version]$remote.version -le $localVer) { return }
+    $cur = if ($localVer -eq [version]'0.0') { '알 수 없음' } else { "$localVer" }
+    $msg = "새 업데이트가 있습니다.`r`n`r`n현재: $cur`r`n새 버전: $($remote.version)"
+    if ($remote.notes) { $msg += "`r`n`r`n$($remote.notes)" }
+    $msg += "`r`n`r`n지금 업데이트할까요?"
+    if ([Windows.Forms.MessageBox]::Show($msg, 'DoW4 런처 업데이트', 'YesNo', 'Question') -ne 'Yes') { return }
+    try {
+        # 1) 모두 임시 폴더에 받고 해시 확인 -> 2) 하나라도 틀리면 아무것도 바꾸지 않음
+        $tmp = Join-Path $env:TEMP ('DoW4Update_' + [guid]::NewGuid().ToString('N')); New-Item -ItemType Directory $tmp | Out-Null
+        $wc = New-Object Net.WebClient; $wc.Headers['User-Agent'] = 'DoW4Launcher'
+        $got = @()
+        foreach ($f in $remote.files) {
+            $local = Join-Path $tmp ([guid]::NewGuid().ToString('N'))
+            $wc.DownloadFile($UpdateBase + $f.url + '?t=' + [DateTime]::UtcNow.Ticks, $local)
+            $h = (Get-FileHash $local -Algorithm SHA256).Hash.ToLower()
+            if ($h -ne $f.sha256) { throw "파일 확인 실패: $($f.dst) (다운로드가 손상됐거나 GitHub 반영 중입니다. 잠시 뒤 다시 실행하세요)" }
+            $got += @{ tmp = $local; dst = $f.dst }
+        }
+        $launcherChanged = $false; $dllChanged = $false
+        foreach ($g in $got) {
+            $to = Join-Path $PSScriptRoot $g.dst
+            if ((Test-Path $to) -and (Get-FileHash $to -Algorithm SHA256).Hash -eq (Get-FileHash $g.tmp -Algorithm SHA256).Hash) { continue }
+            New-Item -ItemType Directory -Force (Split-Path $to -Parent) | Out-Null
+            Copy-Item $g.tmp $to -Force
+            if ($g.dst -match '^DoW4Launcher\.(ps1|bat)$') { $launcherChanged = $true }
+            if ($g.dst -like 'mods\*') { $dllChanged = $true }
+        }
+        [IO.File]::WriteAllText($localFile, ($remote | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding($false)))
+        Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+        # 게임에 패치가 설치돼 있으면 새 패치 파일도 게임 폴더에 반영
+        $note = ''
+        if ($dllChanged -and $GameExeDir -and (Test-Path (Join-Path $GameExeDir 'BepInEx\patchers\ResourceBarMover.dll'))) {
+            if (Test-GameRunning) { $note = "`r`n`r`n게임이 켜져 있어 HUD 패치는 아직 반영하지 않았습니다. 게임을 끈 뒤 런처의 'HUD 패치' 탭에서 [패치 설치]를 눌러주세요." }
+            else {
+                Copy-Item (Join-Path $ModPack 'BepInEx\patchers\ResourceBarMover.dll') (Join-Path $GameExeDir 'BepInEx\patchers\') -Force
+                Copy-Item (Join-Path $ModPack 'BepInEx\config\DoW4_DefaultBindings.json') (Join-Path $GameExeDir 'BepInEx\config\') -Force -ErrorAction SilentlyContinue
+                $note = "`r`n`r`nHUD 패치도 게임 폴더에 반영했습니다."
+            }
+        }
+        if ($launcherChanged) {
+            [Windows.Forms.MessageBox]::Show("업데이트했습니다 ($($remote.version)).$note`r`n`r`n런처를 다시 시작합니다.", 'DoW4 런처 업데이트') | Out-Null
+            Start-Process (Join-Path $PSScriptRoot 'DoW4Launcher.bat')
+            exit
+        }
+        [Windows.Forms.MessageBox]::Show("업데이트했습니다 ($($remote.version)).$note", 'DoW4 런처 업데이트') | Out-Null
+    } catch { [Windows.Forms.MessageBox]::Show("업데이트 실패: $_`r`n기존 파일은 그대로입니다.", 'DoW4 런처 업데이트') | Out-Null }
+}
+Invoke-UpdateCheck
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
 $form = New-Object Windows.Forms.Form
