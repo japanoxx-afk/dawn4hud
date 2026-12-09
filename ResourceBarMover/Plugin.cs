@@ -340,9 +340,12 @@ namespace DoW4ResourceBarMover
             }
 
             CollectSlots();
+            int cols = Math.Max(1, Plugin.GridColumns.Value);
+            // 부대가 새로 생기거나 바뀌는 순간 빈 칸과 새 칸이 잠깐 같이 있어 20칸을 넘으면 3줄로 깨졌음: 넘치는 빈 칸은 빼고 배치
+            for (int i = _slots.Count - 1; i >= 0 && _slots.Count > cols * 2; i--)
+                if (_slotEmpty[i]) { _slots.RemoveAt(i); _slotEmpty.RemoveAt(i); }
             int n = _slots.Count;
             if (n == 0) return;
-            int cols = Math.Max(1, Plugin.GridColumns.Value);
             int rows = (n + cols - 1) / cols;
             float gap = Plugin.GridRowGap.Value;
 
@@ -390,8 +393,10 @@ namespace DoW4ResourceBarMover
         static void ShiftBar()
         {
             var p = U.GetVec3(_bar, "get_position");
-            if (!_barHas || Math.Abs(p.x - _barLast.x) > 0.5f || Math.Abs(p.y - _barLast.y) > 0.5f) { _barNative = p; _barHas = true; }
+            // 가로만 옮기므로 가로값이 바뀌었을 때만 새 기준으로 삼음(세로 등장 애니메이션 때 이미 옮긴 값을 기준으로 착각해 두 번 옮기던 문제)
+            if (!_barHas || Math.Abs(p.x - _barLast.x) > 0.5f) { _barNative = p; _barHas = true; }
             var want = _barNative;
+            want.y = p.y; want.z = p.z;
             want.x += Plugin.GridShiftX.Value * U.ScreenH() / 1440f;
             if (Math.Abs(want.x - p.x) > 0.3f || Math.Abs(want.y - p.y) > 0.3f) U.SetVec3(_bar, "set_position", want);
             _barLast = want;
@@ -453,9 +458,10 @@ namespace DoW4ResourceBarMover
             if (_scroll != IntPtr.Zero) U.SetBehaviourEnabled(_scroll, "UnityEngine.UI", "ScrollRect", on);
         }
 
+        static readonly List<bool> _slotEmpty = new();
         static void CollectSlots()
         {
-            _slots.Clear();
+            _slots.Clear(); _slotEmpty.Clear();
             int ng = U.ChildCount(_content);
             for (int g = 0; g < ng; g++)
             {
@@ -470,7 +476,7 @@ namespace DoW4ResourceBarMover
                     for (int s = 0; s < ns; s++)
                     {
                         var slot = U.Child(cont, s);
-                        if (U.ActiveInHierarchy(slot)) _slots.Add(slot);
+                        if (U.ActiveInHierarchy(slot)) { _slots.Add(slot); _slotEmpty.Add(U.Name(cont).Contains("Empty")); }
                     }
                 }
             }
