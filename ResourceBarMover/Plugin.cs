@@ -839,18 +839,18 @@ namespace DoW4ResourceBarMover
                 foreach (var v in eff.Values)
                 {
                     if (!v.path.StartsWith("<Keyboard>")) continue;
-                    if (v.action.StartsWith("InGameCommandsBuilding/")) buildKeys.Add(v.path);
+                    if (v.action.StartsWith("InGameCommandsBuilding/") && !v.action.Contains("/Wargear_")) buildKeys.Add(v.path);
                     else if (v.action.StartsWith("InGameCommands/")) orderKeys.Add(v.path);
                 }
                 var oc = new HashSet<string>(); var bc = new HashSet<string>();
                 foreach (var v in eff.Values)
                 {
                     if (v.action.StartsWith("InGameCommands/") && buildKeys.Contains(v.path)) oc.Add(v.action);
-                    if (v.action.StartsWith("InGameCommandsBuilding/") && orderKeys.Contains(v.path)) bc.Add(v.action);
+                    if (v.action.StartsWith("InGameCommandsBuilding/") && !v.action.Contains("/Wargear_") && orderKeys.Contains(v.path)) bc.Add(v.action);
                 }
                 _orderConf.Clear(); _orderConf.AddRange(oc); _buildConf.Clear(); _buildConf.AddRange(bc);
                 var bpaths = new List<string>(); string toggle = "<Keyboard>/b";
-                foreach (var v in eff.Values) { if (v.action.StartsWith("InGameCommandsBuilding/")) bpaths.Add(v.path); if (v.action == "Gameplay/OpenBuildMenu" && v.path.StartsWith("<Keyboard>")) toggle = v.path; }
+                foreach (var v in eff.Values) { if (v.action.StartsWith("InGameCommandsBuilding/") && !v.action.Contains("/Wargear_")) bpaths.Add(v.path); if (v.action == "Gameplay/OpenBuildMenu" && v.path.StartsWith("<Keyboard>")) toggle = v.path; }
                 BuildMenuAuto.SetKeys(bpaths, toggle);
                 Plugin.L.LogInfo($"겹치는 단축키: 유닛 명령 [{string.Join(", ", _orderConf)}] / 건설 [{string.Join(", ", _buildConf)}]");
             }

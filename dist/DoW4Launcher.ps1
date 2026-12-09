@@ -25,10 +25,10 @@ $DesiredFile = Join-Path $BackupRoot 'my_hotkeys.json'
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 # 서로 같은 키를 써도 되는 그룹(유닛 명령 / 건설 메뉴 / 구조물 명령은 독립적으로 동작)
-$IndependentGroups = @('InGameCommands', 'InGameCommandsBuilding', 'InGameStructureCommands')
+$IndependentGroups = @('InGameCommands', 'InGameCommandsBuilding', 'InGameCommandsWargear', 'InGameStructureCommands')
 $GroupNames = @{
     'Camera' = '카메라'; 'Gameplay' = '게임플레이'; 'UI' = 'UI'
-    'InGameCommands' = '유닛 명령'; 'InGameCommandsBuilding' = '건설 메뉴'; 'InGameStructureCommands' = '구조물 명령'
+    'InGameCommands' = '유닛 명령'; 'InGameCommandsBuilding' = '건설 메뉴'; 'InGameCommandsWargear' = '워기어'; 'InGameStructureCommands' = '구조물 명령'
 }
 
 # 동작의 한글 이름. 런처의 단축키 탭에서 우클릭 > '이름 바꾸기'로 고치면 DoW4_HotkeyNames.json 에 저장됩니다.
@@ -79,12 +79,12 @@ function Get-ActionLabel([string]$action, $names) {
         if ($n -ge 10 -and $n -le 14) { return "능력 사용 $($n - 9) (Ctrl 조합)" }
         return "유닛 명령 슬롯 $n"
     }
-    if ($short -match '^Wargear_Attach_Slot_(\d+)$') { return "장비 $([int]$Matches[1] + 1) (Ctrl 조합)" }
+    if ($short -match '^Wargear_Attach_Slot_(\d+)$') { return "워기어 장착 $([int]$Matches[1] + 1) (Ctrl 조합)" }
     if ($short -match '^Structure_Order_Slot_(\d+)$') { return "구조물 명령 $([int]$Matches[1] + 1)" }
     if ($short -match '^Structure_Skill_(\d+)$') { return "구조물 스킬 $([int]$Matches[1] + 1)" }
     if ($short -match '^Structure_Research_(\d+)$') { return "연구 $([int]$Matches[1] + 1)" }
     if ($short -match '^Reserve_Slot_(\d+)$') { return "예비대 $([int]$Matches[1] + 1)" }
-    if ($short -match '^Wargear_Slot_(\d+)$') { return "장비 $([int]$Matches[1] + 1)" }
+    if ($short -match '^Wargear_Slot_(\d+)$') { return "워기어 구매 $([int]$Matches[1] + 1)" }
     if ($short -match '^stratagem_skill_(\d+)$') { return "전략 스킬 $([int]$Matches[1] + 1)" }
     return $short
 }
@@ -123,6 +123,8 @@ function Restore-SettingsBackup([string]$BackupDir) {
 $DefaultsFile = Join-Path $PSScriptRoot 'DoW4_DefaultBindings.json'
 function New-BindingRow($id, $action, $path, $defaultPath, [bool]$inPreset, $modifier = '') {
     $grp = ($action -split '/')[0]
+    # 게임 파일에는 워기어 키가 건설 메뉴 이름으로 저장돼 있지만 실제로는 워기어(U) 창의 키
+    if (($action -split '/', 2)[1] -like 'Wargear_*') { $grp = 'InGameCommandsWargear' }
     [pscustomobject]@{
         Id = $id; Action = $action; Group = $grp
         GroupName = $(if ($GroupNames[$grp]) { $GroupNames[$grp] } else { $grp })
@@ -157,7 +159,7 @@ function Read-Bindings {
         [void]$rows.Add($row)
     }
     # 유닛 명령 / 건설 메뉴 / 구조물 명령을 위에, 카메라 등은 아래에 표시
-    $order = @{ 'InGameCommands' = 0; 'InGameCommandsBuilding' = 1; 'InGameStructureCommands' = 2; 'Gameplay' = 3; 'UI' = 4; 'Camera' = 5 }
+    $order = @{ 'InGameCommands' = 0; 'InGameCommandsBuilding' = 1; 'InGameCommandsWargear' = 1.5; 'InGameStructureCommands' = 2; 'Gameplay' = 3; 'UI' = 4; 'Camera' = 5 }
     $i = 0
     $rows | ForEach-Object { [pscustomobject]@{ R = $_; K = $(if ($order.ContainsKey($_.Group)) { $order[$_.Group] } else { 9 }); I = $i++ } } |
         Sort-Object K, I | ForEach-Object { $_.R }
@@ -382,6 +384,8 @@ function Format-Key($b) {
 function Format-Path([string]$p) {
     if (-not $p) { return '(없음)' }
     $s = $p -replace '^<Keyboard>/', ''
+    $sym = @{ 'leftBracket' = '['; 'rightBracket' = ']'; 'semicolon' = ';'; 'quote' = "'"; 'comma' = ','; 'period' = '.'; 'slash' = '/'; 'backslash' = '\'; 'minus' = '-'; 'equals' = '='; 'backquote' = '`' }
+    if ($sym.ContainsKey($s)) { return $sym[$s] }
     if ($s.Length -eq 1) { return $s.ToUpper() }
     return $s
 }

@@ -1,11 +1,11 @@
 {
-    "version":  "2026.12.10.1",
-    "notes":  "워기어를 펼쳤을 때 마우스오버 설명창이 장비 목록을 가리지 않게 위로 올림",
+    "version":  "2026.12.10.2",
+    "notes":  "단축키 편집: 워기어 구매 1~10, 워기어 장착(Ctrl) 항목을 \u0027워기어\u0027 그룹으로 표시",
     "files":  [
                   {
                       "url":  "dist/DoW4Launcher.ps1",
                       "dst":  "DoW4Launcher.ps1",
-                      "sha256":  "750632e209da6bd4ce2f96d1cdf879e96161225c17110312019219d29ba61582"
+                      "sha256":  "9ee00c9537b1984afae50ab32548d746b3653adc10572af3d3f6deced74a7952"
                   },
                   {
                       "url":  "dist/DoW4Launcher.bat",
@@ -20,7 +20,7 @@
                   {
                       "url":  "dist/pack/BepInEx_pack/BepInEx/patchers/ResourceBarMover.dll",
                       "dst":  "mods\\BepInEx_pack\\BepInEx\\patchers\\ResourceBarMover.dll",
-                      "sha256":  "b24ee5a2168e1019a5211d839973a4cdbbd5eb72690b17f6fc857908f1386f68"
+                      "sha256":  "4ee51fcdd192fba1aa76c3d2dcb52277948c323326e1154dfadd07a8836d583c"
                   },
                   {
                       "url":  "dist/pack/BepInEx_pack/BepInEx/config/DoW4_DefaultBindings.json",
