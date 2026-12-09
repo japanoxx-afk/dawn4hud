@@ -1,11 +1,11 @@
 {
-    "version":  "2026.12.9.1",
-    "notes":  "부대창이 가끔 깨지던 문제 수정, 런처 자동 업데이트 추가",
+    "version":  "2026.12.9.2",
+    "notes":  "단축키 편집: 능력 사용 1~5, Ctrl 조합 능력/장비 키 추가, 검색창 추가",
     "files":  [
                   {
                       "url":  "dist/DoW4Launcher.ps1",
                       "dst":  "DoW4Launcher.ps1",
-                      "sha256":  "9ce3cb78ee3a7ccce8563d1855b53d42ad833e4a3931ea378b9e7aeb485636ac"
+                      "sha256":  "750632e209da6bd4ce2f96d1cdf879e96161225c17110312019219d29ba61582"
                   },
                   {
                       "url":  "dist/DoW4Launcher.bat",
@@ -15,17 +15,17 @@
                   {
                       "url":  "dist/DoW4_DefaultBindings.json",
                       "dst":  "DoW4_DefaultBindings.json",
-                      "sha256":  "1541f0bd5627978481922168b0be8fed4e511e966ce67295557cd7dc89a0d70d"
+                      "sha256":  "e28c099d941d02dd8946bb3fc2cf59f83f4e360cc2ec81099677e471584a52e5"
                   },
                   {
                       "url":  "dist/pack/BepInEx_pack/BepInEx/patchers/ResourceBarMover.dll",
                       "dst":  "mods\\BepInEx_pack\\BepInEx\\patchers\\ResourceBarMover.dll",
-                      "sha256":  "acf41b75c5539405733c69f19cca8485d3647e3a9f11e926a2852501bc896821"
+                      "sha256":  "89d0991d7217e4fb77310ba0dc56aa45c2d8c5cee1c4247f1d92b07ed0de1319"
                   },
                   {
                       "url":  "dist/pack/BepInEx_pack/BepInEx/config/DoW4_DefaultBindings.json",
                       "dst":  "mods\\BepInEx_pack\\BepInEx\\config\\DoW4_DefaultBindings.json",
-                      "sha256":  "1541f0bd5627978481922168b0be8fed4e511e966ce67295557cd7dc89a0d70d"
+                      "sha256":  "e28c099d941d02dd8946bb3fc2cf59f83f4e360cc2ec81099677e471584a52e5"
                   }
               ]
 }

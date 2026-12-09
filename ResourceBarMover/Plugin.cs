@@ -796,6 +796,7 @@ namespace DoW4ResourceBarMover
                     using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(file));
                     foreach (var b in doc.RootElement.GetProperty("bindings").EnumerateArray())
                     {
+                        if (b.TryGetProperty("modifier", out _)) continue;   // Ctrl 조합 키는 건설 키와 겹치지 않음
                         var id = b.GetProperty("id").GetString(); var act = b.GetProperty("action").GetString(); var path = b.TryGetProperty("path", out var pp) ? pp.GetString() : "";
                         if (id != null && act != null) eff[id] = (act, path ?? "");
                     }
@@ -828,6 +829,7 @@ namespace DoW4ResourceBarMover
         public static void Tick(int frame)
         {
             if (frame % 120 == 1) LoadIfChanged();
+            if (!_dumped && frame > 600 && frame % 120 == 7) { _dumped = true; DumpActions(); }
             int want = 0;
             if (Plugin.BuildKeyPriority.Value && SidePanel.UnitBuildOpen) want = SidePanel.UnitBuildExpanded ? 1 : 2;
             if (want != _state)
@@ -861,6 +863,29 @@ namespace DoW4ResourceBarMover
                 try { var map = U.ActionMap(act); if (map == IntPtr.Zero || U.MapEnabled(map)) U.ActionCall(act, "Enable"); } catch { }
             }
             _disabled.Clear();
+        }
+        // 게임의 전체 단축키 목록(동작 이름, id, 기본 키)을 런처가 읽을 수 있게 저장: BepInEx\input_actions.json
+        static bool _dumped;
+        static void DumpActions()
+        {
+            try
+            {
+                var sb = new StringBuilder("[");
+                int n = 0;
+                foreach (var a in FindAssets())
+                {
+                    if (!U.Alive(a)) continue;
+                    var js = U.AssetJson(a);
+                    if (string.IsNullOrEmpty(js) || !js.Contains("\"maps\"")) continue;
+                    if (n++ > 0) sb.Append(',');
+                    sb.Append(js);
+                }
+                sb.Append(']');
+                if (n == 0) return;
+                File.WriteAllText(Path.Combine(Paths.BepInExRootPath, "input_actions.json"), sb.ToString(), new UTF8Encoding(false));
+                Plugin.L.LogInfo($"게임 단축키 목록 저장: input_actions.json ({n}개 묶음)");
+            }
+            catch (Exception e) { Plugin.L.LogWarning("단축키 목록 저장 실패: " + e.Message); }
         }
         static IntPtr[] FindAssets()
         {
@@ -1431,6 +1456,7 @@ namespace DoW4ResourceBarMover
             var type = Il2Cpp.il2cpp_type_get_object(Il2Cpp.il2cpp_class_get_type(k));
             return Il2Cpp.Invoke(M("UnityEngine", "Resources", "FindObjectsOfTypeAll", 1), IntPtr.Zero, type);
         }
+        public static string AssetJson(IntPtr asset) => Il2Cpp.ReadStr(Il2Cpp.Invoke(M("UnityEngine.InputSystem", "InputActionAsset", "ToJson", 0), asset));
         public static IntPtr FindAction(IntPtr asset, string name)
         {
             byte no = 0;

@@ -73,7 +73,13 @@ function Get-ActionLabel([string]$action, $names) {
     $short = ($action -split '/', 2)[1]
     if ($short -match '^Structure_Slot_(\d+)$') { return "유닛$([int]$Matches[1] + 1)생산" }
     if ($short -match '^Building_Slot_(\d+)$') { return "구조물$([int]$Matches[1] + 1)건설" }
-    if ($short -match '^Order_Slot_(\d+)$') { return "유닛 명령 슬롯 $($Matches[1])" }
+    if ($short -match '^Order_Slot_(\d+)$') {
+        $n = [int]$Matches[1]
+        if ($n -ge 5 -and $n -le 9) { return "능력 사용 $($n - 4)" }
+        if ($n -ge 10 -and $n -le 14) { return "능력 사용 $($n - 9) (Ctrl 조합)" }
+        return "유닛 명령 슬롯 $n"
+    }
+    if ($short -match '^Wargear_Attach_Slot_(\d+)$') { return "장비 $([int]$Matches[1] + 1) (Ctrl 조합)" }
     if ($short -match '^Structure_Order_Slot_(\d+)$') { return "구조물 명령 $([int]$Matches[1] + 1)" }
     if ($short -match '^Structure_Skill_(\d+)$') { return "구조물 스킬 $([int]$Matches[1] + 1)" }
     if ($short -match '^Structure_Research_(\d+)$') { return "연구 $([int]$Matches[1] + 1)" }
@@ -115,12 +121,13 @@ function Restore-SettingsBackup([string]$BackupDir) {
 # HotkeyPreset_Custom.json 에는 '기본값에서 바꾼 키'만 저장됩니다. 그래서 게임 데이터에서 읽어 둔
 # 기본 단축키 목록(DoW4_DefaultBindings.json)에 사용자 파일을 덮어 전체 목록을 만듭니다.
 $DefaultsFile = Join-Path $PSScriptRoot 'DoW4_DefaultBindings.json'
-function New-BindingRow($id, $action, $path, $defaultPath, [bool]$inPreset) {
+function New-BindingRow($id, $action, $path, $defaultPath, [bool]$inPreset, $modifier = '') {
     $grp = ($action -split '/')[0]
     [pscustomobject]@{
         Id = $id; Action = $action; Group = $grp
         GroupName = $(if ($GroupNames[$grp]) { $GroupNames[$grp] } else { $grp })
         Path = $path; OriginalPath = $path; DefaultPath = $defaultPath; InPreset = $inPreset; Secondary = $false
+        Modifier = $(if ($modifier) { "$modifier" } else { '' })   # Ctrl 조합 키: 이 행은 조합의 '키' 부분만 바꿈
     }
 }
 function Read-Bindings {
@@ -133,7 +140,7 @@ function Read-Bindings {
         foreach ($d in ([IO.File]::ReadAllText($DefaultsFile, [Text.Encoding]::UTF8) | ConvertFrom-Json).bindings) {
             $inP = $preset.ContainsKey($d.id)
             $path = if ($inP) { $preset[$d.id].path } else { $d.path }
-            $row = New-BindingRow $d.id $d.action $path $d.path $inP
+            $row = New-BindingRow $d.id $d.action $path $d.path $inP $d.modifier
             if ($seen.ContainsKey($d.action)) { $row.Secondary = $true }
             $seen[$d.action] = $true
             [void]$rows.Add($row)
@@ -172,7 +179,7 @@ function Get-Conflicts($bindings) {
     foreach ($a in $withKey) {
         $list = @()
         foreach ($b in $withKey) {
-            if ($a.Id -eq $b.Id -or $a.Path -ne $b.Path) { continue }
+            if ($a.Id -eq $b.Id -or $a.Path -ne $b.Path -or $a.Modifier -ne $b.Modifier) { continue }
             if ($a.Action -eq $b.Action) { continue }   # 같은 동작의 보조 키
             if (Test-CanShare $a $b) { continue }
             $list += (Get-ActionLabel $b.Action $script:Names)
@@ -367,6 +374,11 @@ function Convert-KeyToPath([string]$k) {
     if ($KeyMap.ContainsKey($k)) { return "<Keyboard>/$($KeyMap[$k])" }
     return $null
 }
+function Format-Key($b) {
+    $k = Format-Path $b.Path
+    if ($b.Modifier -and $b.Path) { $k = ((Format-Path $b.Modifier) -replace '^(left|right)?ctrl$', 'Ctrl' -replace '^(left|right)?shift$', 'Shift' -replace '^(left|right)?alt$', 'Alt') + ' + ' + $k }
+    return $k
+}
 function Format-Path([string]$p) {
     if (-not $p) { return '(없음)' }
     $s = $p -replace '^<Keyboard>/', ''
@@ -550,8 +562,19 @@ $lblKey.Location = '10,8'; $lblKey.Size = '860,36'
 $lblKey.Text = "유닛 명령 / 건설 메뉴 / 구조물 명령은 서로 같은 키를 써도 됩니다. 같은 그룹 안의 중복이나 카메라·UI 키와 겹치는 경우만 '충돌'로 표시합니다.`r`n행을 더블클릭하고 키를 누르면 바뀝니다. 우클릭하면 동작 이름을 바꿀 수 있습니다. 다 바꾼 뒤 '저장'을 누르세요. (게임을 끈 상태에서 저장)"
 $tabKey.Controls.Add($lblKey)
 
+$lblFind = New-Object Windows.Forms.Label
+$lblFind.Location = '10,52'; $lblFind.Size = '40,20'; $lblFind.Text = '검색'
+$tabKey.Controls.Add($lblFind)
+$txtFind = New-Object Windows.Forms.TextBox
+$txtFind.Location = '52,48'; $txtFind.Size = '300,23'
+$tabKey.Controls.Add($txtFind)
+$lblFindHint = New-Object Windows.Forms.Label
+$lblFindHint.Location = '360,52'; $lblFindHint.Size = '510,20'
+$lblFindHint.Text = '동작 이름, 키(예: F, Ctrl), 그룹, 원래 이름으로 찾습니다. 여러 단어는 모두 포함하는 행만 표시.'
+$tabKey.Controls.Add($lblFindHint)
+
 $grid = New-Object Windows.Forms.DataGridView
-$grid.Location = '10,48'; $grid.Size = '860,470'
+$grid.Location = '10,78'; $grid.Size = '860,440'
 $grid.AllowUserToAddRows = $false; $grid.AllowUserToDeleteRows = $false; $grid.ReadOnly = $true
 $grid.SelectionMode = 'FullRowSelect'; $grid.MultiSelect = $false; $grid.RowHeadersVisible = $false
 $grid.AutoSizeColumnsMode = 'Fill'
@@ -569,13 +592,26 @@ function Refresh-Grid {
     $script:Names = Get-ActionNames
     $conf = Get-Conflicts $script:Bindings
     $grid.Rows.Clear()
-    foreach ($b in $script:Bindings) {
+    $words = @($txtFind.Text.Trim().ToLower() -split '\s+' | Where-Object { $_ })
+    for ($bi = 0; $bi -lt $script:Bindings.Count; $bi++) {
+        $b = $script:Bindings[$bi]
         $c = if ($conf.ContainsKey($b.Id)) { $conf[$b.Id] } else { '' }
         $lbl = Get-ActionLabel $b.Action $script:Names; if ($b.Secondary) { $lbl += ' (보조 키)' }
-        $i = $grid.Rows.Add($b.GroupName, $lbl, (Format-Path $b.Path), $c, ($b.Action -split '/', 2)[1])
+        $key = Format-Key $b
+        if ($words.Count) {
+            $hay = "$($b.GroupName) $lbl $key $($b.Action) $c".ToLower()
+            $hit = $true; foreach ($w in $words) { if (-not $hay.Contains($w)) { $hit = $false; break } }
+            if (-not $hit) { continue }
+        }
+        $i = $grid.Rows.Add($b.GroupName, $lbl, $key, $c, ($b.Action -split '/', 2)[1])
+        $grid.Rows[$i].Tag = $bi
         if ($c) { $grid.Rows[$i].DefaultCellStyle.BackColor = [Drawing.Color]::MistyRose }
     }
 }
+function Select-Binding([int]$bi) {
+    foreach ($r in $grid.Rows) { if ($r.Tag -eq $bi) { $r.Selected = $true; $grid.CurrentCell = $r.Cells[0]; return } }
+}
+$txtFind.Add_TextChanged({ Refresh-Grid })
 function Load-Grid {
     try { $script:Bindings = @(Read-Bindings); $script:Dirty = $false; Refresh-Grid }
     catch { Show-Info "단축키 파일을 읽지 못했습니다: $_" }
@@ -606,13 +642,16 @@ function Read-KeyDialog([string]$title) {
 $grid.Add_CellDoubleClick({
     param($s, $e)
     if ($e.RowIndex -lt 0) { return }
-    $b = $script:Bindings[$e.RowIndex]
-    $new = Read-KeyDialog "$($b.GroupName) / $(Get-ActionLabel $b.Action $script:Names)"
+    $bi = [int]$grid.Rows[$e.RowIndex].Tag
+    $b = $script:Bindings[$bi]
+    $title = "$($b.GroupName) / $(Get-ActionLabel $b.Action $script:Names)"
+    if ($b.Modifier) { $title += "`r`n($(Format-Path $b.Modifier) 는 그대로 두고 함께 누를 키만 바뀝니다)" }
+    $new = Read-KeyDialog $title
     if ($null -eq $new) { return }
     $b.Path = $new
     $script:Dirty = $true
     Refresh-Grid
-    $grid.Rows[$e.RowIndex].Selected = $true
+    Select-Binding $bi
 })
 
 $pnl = New-Object Windows.Forms.FlowLayoutPanel
@@ -633,15 +672,16 @@ $grid.Add_CellMouseDown({
 })
 $miRename.Add_Click({
     if (-not $grid.CurrentRow) { return }
-    $b = $script:Bindings[$grid.CurrentRow.Index]
+    $bi = [int]$grid.CurrentRow.Tag
+    $b = $script:Bindings[$bi]
     Add-Type -AssemblyName Microsoft.VisualBasic
     $cur = Get-ActionLabel $b.Action $script:Names
     $new = [Microsoft.VisualBasic.Interaction]::InputBox("'$($b.Action)' 의 표시 이름 (게임 키 설정에는 영향 없음)", '이름 바꾸기', $cur)
-    if ($new -and $new -ne $cur) { $r = $grid.CurrentRow.Index; Save-ActionName $b.Action $new.Trim(); Refresh-Grid; $grid.Rows[$r].Selected = $true }
+    if ($new -and $new -ne $cur) { Save-ActionName $b.Action $new.Trim(); Refresh-Grid; Select-Binding $bi }
 })
 $miReset.Add_Click({
     if (-not $grid.CurrentRow) { return }
-    $r = $grid.CurrentRow.Index; Save-ActionName $script:Bindings[$r].Action ''; Refresh-Grid; $grid.Rows[$r].Selected = $true
+    $bi = [int]$grid.CurrentRow.Tag; Save-ActionName $script:Bindings[$bi].Action ''; Refresh-Grid; Select-Binding $bi
 })
 
 $btnReload = Add-KeyButton '파일에서 다시 읽기'
