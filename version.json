@@ -1,6 +1,6 @@
 {
-    "version":  "2026.12.9.2",
-    "notes":  "단축키 편집: 능력 사용 1~5, Ctrl 조합 능력/장비 키 추가, 검색창 추가",
+    "version":  "2026.12.10.1",
+    "notes":  "워기어를 펼쳤을 때 마우스오버 설명창이 장비 목록을 가리지 않게 위로 올림",
     "files":  [
                   {
                       "url":  "dist/DoW4Launcher.ps1",
@@ -20,7 +20,7 @@
                   {
                       "url":  "dist/pack/BepInEx_pack/BepInEx/patchers/ResourceBarMover.dll",
                       "dst":  "mods\\BepInEx_pack\\BepInEx\\patchers\\ResourceBarMover.dll",
-                      "sha256":  "89d0991d7217e4fb77310ba0dc56aa45c2d8c5cee1c4247f1d92b07ed0de1319"
+                      "sha256":  "b24ee5a2168e1019a5211d839973a4cdbbd5eb72690b17f6fc857908f1386f68"
                   },
                   {
                       "url":  "dist/pack/BepInEx_pack/BepInEx/config/DoW4_DefaultBindings.json",

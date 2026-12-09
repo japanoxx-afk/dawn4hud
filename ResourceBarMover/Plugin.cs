@@ -749,10 +749,41 @@ namespace DoW4ResourceBarMover
             {
                 // 정보·명령 칸 위에 뜬 설명창만 위로 올림(가로 위치는 그대로). 건설 메뉴 설명창은 건드리지 않음
                 var tc = U.WorldCorners(_tip);
-                float wantB = top + insB + 8 * k;
+                // 워기어(U)를 펼치면 명령 칸 위로 장비 목록이 솟아오름: 그 위쪽 끝보다 더 위로 올려 가리지 않게
+                float wgTop = WargearTop();
+                float wantB = Math.Max(top + insB, wgTop) + 8 * k;
                 bool overCols = tc != null && tc[0].x < right + insL && tc[2].x > x1 - insL;
                 if (overCols && tc[0].y < wantB - 0.5f) { Diag.Hit("위치:설명창"); var q = U.GetVec3(_tip, "get_position"); q.y += wantB - tc[0].y; U.SetVec3(_tip, "set_position", q); }
             }
+        }
+
+        // 펼쳐진 워기어 목록의 맨 위(월드 y). 없으면 0
+        static IntPtr _wgCont;
+        static float WargearTop()
+        {
+            if (_agN == IntPtr.Zero || !U.Alive(_agN) || !U.ActiveInHierarchy(_agN)) return 0;
+            if (_wgCont == IntPtr.Zero || !U.Alive(_wgCont)) _wgCont = U.FindChild(_agN, "UpgradesContainer");
+            if (_wgCont == IntPtr.Zero || !U.ActiveInHierarchy(_wgCont)) return 0;
+            float best = 0, maxH = U.ScreenH() * 0.6f;
+            void Scan(IntPtr tr, int d)
+            {
+                int n = U.ChildCount(tr);
+                for (int i = 0; i < n; i++)
+                {
+                    var c = U.Child(tr, i);
+                    if (c == IntPtr.Zero || !U.ActiveInHierarchy(c)) continue;
+                    if (U.Name(c).Contains("Darkening")) continue;
+                    var w = U.WorldCorners(c);
+                    if (w != null)
+                    {
+                        float h = w[2].y - w[0].y, wd = w[2].x - w[0].x;
+                        if (h > 8 && wd > 8 && h < maxH) best = Math.Max(best, w[2].y);
+                    }
+                    if (d < 3) Scan(c, d + 1);
+                }
+            }
+            Scan(_wgCont, 0);
+            return best;
         }
 
         static void PlaceStrat(float right, float bottom)
