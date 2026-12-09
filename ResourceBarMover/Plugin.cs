@@ -138,6 +138,7 @@ namespace DoW4ResourceBarMover
                 if (Plugin.Enabled.Value) Safe("자원창", () => Mover.Tick(_frame));
                 Safe("건설키", () => BuildKeys.Tick(_frame));
                 Safe("메뉴접기", () => BuildMenuAuto.Tick(_frame));
+            Safe("워기어키", () => WargearKeys.Tick(_frame));
                 // 게임 레이아웃이 창을 원래 자리로 되돌린 상태로 마스크 잘림(Cull)을 계산해 두므로, 우리가 다시 옮긴 뒤 잘림을 한 번 더 계산(마우스오버 때 내용이 사라지는 깜빡임 방지)
                 Safe("잘림", () => U.Recull());
                 Diag.Report(_frame);
@@ -786,6 +787,7 @@ namespace DoW4ResourceBarMover
             return best;
         }
 
+        internal static IntPtr AgN => _agN != IntPtr.Zero && U.Alive(_agN) ? _agN : IntPtr.Zero;
         static void PlaceStrat(float right, float bottom)
         {
             if (_strat == IntPtr.Zero || !U.Alive(_strat) || !U.ActiveInHierarchy(_strat)) return;
@@ -849,6 +851,13 @@ namespace DoW4ResourceBarMover
                     if (v.action.StartsWith("InGameCommandsBuilding/") && !v.action.Contains("/Wargear_") && orderKeys.Contains(v.path)) bc.Add(v.action);
                 }
                 _orderConf.Clear(); _orderConf.AddRange(oc); _buildConf.Clear(); _buildConf.AddRange(bc);
+                var wk = new string[WargearKeys.N];
+                foreach (var v in eff.Values)
+                {
+                    var mm = System.Text.RegularExpressions.Regex.Match(v.action, @"/Wargear_Slot_(\d+)$");
+                    if (mm.Success && int.TryParse(mm.Groups[1].Value, out var si) && si < WargearKeys.N && v.path.StartsWith("<Keyboard>") && wk[si] == null) wk[si] = v.path;
+                }
+                WargearKeys.SetKeys(wk);
                 var bpaths = new List<string>(); string toggle = "<Keyboard>/b";
                 foreach (var v in eff.Values) { if (v.action.StartsWith("InGameCommandsBuilding/") && !v.action.Contains("/Wargear_")) bpaths.Add(v.path); if (v.action == "Gameplay/OpenBuildMenu" && v.path.StartsWith("<Keyboard>")) toggle = v.path; }
                 BuildMenuAuto.SetKeys(bpaths, toggle);
@@ -925,6 +934,121 @@ namespace DoW4ResourceBarMover
             var r = new IntPtr[n];
             for (int i = 0; i < n; i++) r[i] = Il2Cpp.ArrayGet(arr, i);
             return r;
+        }
+    }
+
+    // 워기어 구매 키 여러 칸을 같은 키(예: I)로 묶었을 때: 아직 안 산 첫 칸의 구매 키만 켜 두고 같은 키의 나머지는 이 PC에서 잠시 끔.
+    // 한 번 누르면 게임에는 그 칸의 구매 명령 하나만 감(칸마다 다른 키를 쓴 것과 같음). 다른 키로 둔 칸은 건드리지 않음.
+    static unsafe class WargearKeys
+    {
+        internal const int N = 10;
+        static readonly string[] _keys = new string[N];
+        static bool _anyShared;
+        static readonly List<IntPtr> _off = new();
+        static IntPtr[] _assets = Array.Empty<IntPtr>();
+        static int _assetFrame = -100000, _lastPick = -2;
+        static string _lastLayout = "";
+
+        public static void SetKeys(string[] keys)
+        {
+            Array.Copy(keys, _keys, N);
+            var seen = new Dictionary<string, int>(); _anyShared = false;
+            foreach (var k in keys) { if (k == null) continue; seen.TryGetValue(k, out var c); seen[k] = c + 1; if (c >= 1) _anyShared = true; }
+            if (!_anyShared) Restore();
+        }
+
+        public static void Tick(int frame)
+        {
+            if (!_anyShared) return;
+            var opts = Options(out var empty);
+            if (opts == 0) { if (_off.Count > 0) { Restore(); _lastPick = -2; } return; }
+
+            // 같은 키 묶음마다: 그 묶음에서 빈 칸의 첫 번째 구매 키만 남김
+            var want = new HashSet<int>();     // 끌 칸 번호
+            var picks = new List<string>();
+            var groups = new Dictionary<string, List<int>>();
+            for (int i = 0; i < N; i++) { if (_keys[i] == null) continue; if (!groups.TryGetValue(_keys[i], out var l)) groups[_keys[i]] = l = new List<int>(); l.Add(i); }
+            foreach (var g in groups)
+            {
+                if (g.Value.Count < 2) continue;
+                int keep = -1;
+                foreach (var i in g.Value) if (i < opts && empty[i]) { keep = i; break; }
+                if (keep < 0) keep = g.Value[0];   // 모두 샀으면 하나만 남겨 한 번에 여러 명령이 가지 않게
+                foreach (var i in g.Value) if (i != keep) want.Add(i);
+                picks.Add($"{g.Key.Replace("<Keyboard>/", "")}→{keep + 1}");
+            }
+            int sig = 0; foreach (var i in want) sig = sig * 31 + i + 1;
+            if (sig != _lastPick)
+            {
+                _lastPick = sig;
+                Restore();
+                if (frame - _assetFrame > 600 || _assets.Length == 0) { _assetFrame = frame; _assets = BuildKeysAssets(); }
+                foreach (var a in _assets)
+                {
+                    if (!U.Alive(a)) continue;
+                    foreach (var i in want)
+                    {
+                        var act = U.FindAction(a, "Wargear_Slot_" + i);
+                        if (act != IntPtr.Zero && !_off.Contains(act)) _off.Add(act);
+                    }
+                }
+                Plugin.L.LogInfo($"워기어 순서 구매: {string.Join(", ", picks)} (옵션 {opts}개)");
+            }
+            // 게임이 메뉴를 열 때 묶음 전체를 다시 켤 수 있으므로 매 프레임 확인
+            foreach (var act in _off) if (U.ActionEnabled(act)) U.ActionCall(act, "Disable");
+        }
+
+        // 워기어 창의 구매 옵션을 화면 순서대로 모으고, 각 옵션이 속한 칸이 비어 있는지 기록
+        static readonly bool[] _empty = new bool[N];
+        static int Options(out bool[] empty)
+        {
+            empty = _empty; Array.Clear(_empty, 0, N);
+            var ag = SidePanel.AgN;
+            if (ag == IntPtr.Zero || !U.ActiveInHierarchy(ag)) return 0;
+            int k = 0; var layout = new StringBuilder();
+            foreach (var sec in new[] { "UpgradesContainer/PRIMARY_UpgradeSlotsSection_Container/PRIMARY_UpgradeSlotsSection", "UpgradesContainer/ATTACHED_UpgradeSlotsSection_Container/ATTACHED_UpgradeSlotsSection" })
+            {
+                var s = U.FindChild(ag, sec);
+                if (s == IntPtr.Zero || !U.ActiveInHierarchy(s)) continue;
+                int ns = U.ChildCount(s);
+                for (int i = 0; i < ns && k < N; i++)
+                {
+                    var slot = U.Child(s, i);
+                    if (slot == IntPtr.Zero || !U.ActiveInHierarchy(slot) || !U.Name(slot).StartsWith("Upgrade_SingleSlot")) continue;
+                    var plus = U.FindChild(slot, "SlotContainer/Slot(Single)/UpgradeSlotItem_V3");
+                    bool isEmpty = plus != IntPtr.Zero && U.ActiveInHierarchy(plus) && Alpha(plus) > 0.5f;
+                    var oc = U.FindChild(slot, "SlotContainer/OptionsContainer");
+                    if (oc == IntPtr.Zero) continue;
+                    int no = U.ChildCount(oc);
+                    layout.Append(isEmpty ? '[' : '(');
+                    for (int j = 0; j < no && k < N; j++)
+                    {
+                        var o = U.Child(oc, j);
+                        if (o == IntPtr.Zero || !U.ActiveInHierarchy(o) || !U.Name(o).StartsWith("UpgradeOptionItem")) continue;
+                        empty[k++] = isEmpty;
+                        var lab = U.FindChild(o, "ControlsInfo/ContentGroup/InputText_Primary");
+                        layout.Append(lab == IntPtr.Zero ? "?" : U.TmpText(lab)).Append(' ');
+                    }
+                    layout.Append(isEmpty ? "] " : ") ");
+                }
+            }
+            var ls = layout.ToString();
+            if (k > 0 && ls != _lastLayout) { _lastLayout = ls; Plugin.L.LogInfo($"워기어 칸(빈 칸 [ ], 산 칸 ( ), 옵션 키 표시): {ls}"); }
+            return k;
+        }
+        static float Alpha(IntPtr tr) { var cg = U.GetComponent(tr, "UnityEngine", "CanvasGroup"); return cg == IntPtr.Zero ? 1f : U.CanvasAlpha(cg); }
+
+        static IntPtr[] BuildKeysAssets()
+        {
+            var arr = U.FindAllAssets("UnityEngine.InputSystem", "InputActionAsset");
+            int n = Il2Cpp.ArrayLength(arr); var r = new IntPtr[n];
+            for (int i = 0; i < n; i++) r[i] = Il2Cpp.ArrayGet(arr, i);
+            return r;
+        }
+        static void Restore()
+        {
+            foreach (var act in _off) { try { var map = U.ActionMap(act); if (map == IntPtr.Zero || U.MapEnabled(map)) U.ActionCall(act, "Enable"); } catch { } }
+            _off.Clear();
         }
     }
 
@@ -1486,6 +1610,11 @@ namespace DoW4ResourceBarMover
             if (k == IntPtr.Zero) return IntPtr.Zero;
             var type = Il2Cpp.il2cpp_type_get_object(Il2Cpp.il2cpp_class_get_type(k));
             return Il2Cpp.Invoke(M("UnityEngine", "Resources", "FindObjectsOfTypeAll", 1), IntPtr.Zero, type);
+        }
+        public static string TmpText(IntPtr tr)
+        {
+            var c = GetComponent(tr, "TMPro", "TextMeshProUGUI");
+            return c == IntPtr.Zero ? "" : Il2Cpp.ReadStr(Il2Cpp.Invoke(M("TMPro", "TMP_Text", "get_text", 0), c)) ?? "";
         }
         public static string AssetJson(IntPtr asset) => Il2Cpp.ReadStr(Il2Cpp.Invoke(M("UnityEngine.InputSystem", "InputActionAsset", "ToJson", 0), asset));
         public static IntPtr FindAction(IntPtr asset, string name)

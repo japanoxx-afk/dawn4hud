@@ -1,6 +1,6 @@
 {
-    "version":  "2026.12.10.2",
-    "notes":  "단축키 편집: 워기어 구매 1~10, 워기어 장착(Ctrl) 항목을 \u0027워기어\u0027 그룹으로 표시",
+    "version":  "2026.12.10.3",
+    "notes":  "워기어 구매 키를 같은 키(예: I)로 묶으면 안 산 칸부터 순서대로 구매",
     "files":  [
                   {
                       "url":  "dist/DoW4Launcher.ps1",
@@ -20,7 +20,7 @@
                   {
                       "url":  "dist/pack/BepInEx_pack/BepInEx/patchers/ResourceBarMover.dll",
                       "dst":  "mods\\BepInEx_pack\\BepInEx\\patchers\\ResourceBarMover.dll",
-                      "sha256":  "4ee51fcdd192fba1aa76c3d2dcb52277948c323326e1154dfadd07a8836d583c"
+                      "sha256":  "f0b9251804983229b81eeb05ff45af731b3019a4b192d7475dee91229ce83200"
                   },
                   {
                       "url":  "dist/pack/BepInEx_pack/BepInEx/config/DoW4_DefaultBindings.json",
