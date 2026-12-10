@@ -139,6 +139,7 @@ namespace DoW4ResourceBarMover
                 Safe("건설키", () => BuildKeys.Tick(_frame));
                 Safe("메뉴접기", () => BuildMenuAuto.Tick(_frame));
             Safe("워기어키", () => WargearKeys.Tick(_frame));
+            Safe("매치유형", () => MatchTypes.Tick(_frame));
                 // 게임 레이아웃이 창을 원래 자리로 되돌린 상태로 마스크 잘림(Cull)을 계산해 두므로, 우리가 다시 옮긴 뒤 잘림을 한 번 더 계산(마우스오버 때 내용이 사라지는 깜빡임 방지)
                 Safe("잘림", () => U.Recull());
                 Diag.Report(_frame);
@@ -1087,6 +1088,87 @@ namespace DoW4ResourceBarMover
         }
     }
 
+    // 멀티플레이 > 빠른 경기의 '매치 유형 선택' 창: 체크 상태를 기억했다가 창이 다시 열리면 그대로 되살림.
+    // 사용자가 직접 체크박스를 누르는 것과 같은 화면 조작만 하며, 게임 데이터나 통신은 건드리지 않음.
+    static unsafe class MatchTypes
+    {
+        static string File_ => Path.Combine(Paths.ConfigPath, "DoW4_MatchTypes.txt");
+        static Dictionary<string, bool> _saved;
+        static bool _open; static int _checks; static string _openSig = "";
+        static readonly Dictionary<string, bool> _cur = new();
+        static int _diagLogs;
+
+        static void Load()
+        {
+            _saved = new Dictionary<string, bool>();
+            try { if (File.Exists(File_)) foreach (var line in File.ReadAllLines(File_)) { var i = line.IndexOf('='); if (i > 0) _saved[line.Substring(0, i)] = line.Substring(i + 1).Trim() == "1"; } } catch { }
+        }
+
+        public static void Tick(int frame)
+        {
+            if (frame % 15 != 3) return;
+            if (_saved == null) Load();
+            var arr = U.FindAll("UnityEngine.UI", "Toggle");
+            int n = arr == IntPtr.Zero ? 0 : Il2Cpp.ArrayLength(arr);
+            var found = new List<(IntPtr tg, float y, string path)>();
+            var others = new List<string>();
+            for (int i = 0; i < n; i++)
+            {
+                var tg = Il2Cpp.ArrayGet(arr, i);
+                if (tg == IntPtr.Zero) continue;
+                var tr = U.TransformOf(tg);
+                if (tr == IntPtr.Zero || !U.ActiveInHierarchy(tr)) continue;
+                var path = U.PathOf(tr);
+                var c = U.WorldCorners(tr);
+                if (path.IndexOf("Matchmaking", StringComparison.OrdinalIgnoreCase) >= 0 || path.IndexOf("MatchType", StringComparison.OrdinalIgnoreCase) >= 0)
+                    found.Add((tg, c == null ? 0 : c[0].y, path));
+                else if (others.Count < 12) others.Add(path);
+            }
+            if (found.Count == 0)
+            {
+                if (_open) Close();
+                // 창 이름을 아직 모를 때를 대비해, 체크박스 묶음이 보이면 몇 번만 경로를 기록
+                if (others.Count >= 3 && _diagLogs < 3)
+                {
+                    var sig = string.Join("|", others);
+                    if (sig != _openSig) { _openSig = sig; _diagLogs++; Plugin.L.LogInfo("체크박스 화면(매치 유형 창 찾기용): " + string.Join(" ; ", others)); }
+                }
+                return;
+            }
+            found.Sort((a, b) => b.y.CompareTo(a.y));   // 위에서 아래 순서
+            string Key(int i) => $"n{found.Count}_{i}";
+            if (!_open) { _open = true; _checks = 0; _cur.Clear(); }
+            // 창이 뜬 직후 게임이 기본값을 한 번 더 넣을 수 있어 처음 세 번(약 0.5초)은 저장값을 다시 맞춤. 그 뒤 사용자가 바꾼 값을 기록
+            if (_checks < 3)
+            {
+                int applied = 0;
+                for (int i = 0; i < found.Count; i++)
+                    if (_saved.TryGetValue(Key(i), out var want) && U.ToggleOn(found[i].tg) != want) { U.SetToggle(found[i].tg, want); applied++; }
+                if (_checks == 0 || applied > 0) Plugin.L.LogInfo($"매치 유형 창: 체크박스 {found.Count}개, 저장값 {applied}개 되살림 ({found[0].path})");
+                _checks++;
+                return;
+            }
+            for (int i = 0; i < found.Count; i++) _cur[Key(i)] = U.ToggleOn(found[i].tg);
+        }
+
+        static void Close()
+        {
+            _open = false;
+            if (_cur.Count == 0) return;
+            bool changed = false;
+            foreach (var kv in _cur) if (!_saved.TryGetValue(kv.Key, out var v) || v != kv.Value) { _saved[kv.Key] = kv.Value; changed = true; }
+            if (!changed) return;
+            try
+            {
+                var sb = new StringBuilder();
+                foreach (var kv in _saved) sb.Append(kv.Key).Append('=').Append(kv.Value ? "1" : "0").Append("\r\n");
+                File.WriteAllText(File_, sb.ToString());
+                Plugin.L.LogInfo("매치 유형 선택 저장: " + string.Join(", ", _cur));
+            }
+            catch (Exception e) { Plugin.L.LogWarning("매치 유형 저장 실패: " + e.Message); }
+        }
+    }
+
     // 일꾼 건설 메뉴는 늘 접힌 상태로 유지:
     //  - 일꾼을 새로 골랐는데 펼쳐져 있으면 접음
     //  - B로 펼친 뒤 건설 단축키(또는 메뉴 버튼 클릭)로 배치를 시작하고,
@@ -1646,6 +1728,9 @@ namespace DoW4ResourceBarMover
             var type = Il2Cpp.il2cpp_type_get_object(Il2Cpp.il2cpp_class_get_type(k));
             return Il2Cpp.Invoke(M("UnityEngine", "Resources", "FindObjectsOfTypeAll", 1), IntPtr.Zero, type);
         }
+        public static IntPtr TransformOf(IntPtr comp) => Il2Cpp.Invoke(M("UnityEngine", "Component", "get_transform", 0), comp);
+        public static bool ToggleOn(IntPtr tg) { var r = Il2Cpp.Invoke(M("UnityEngine.UI", "Toggle", "get_isOn", 0), tg); return r != IntPtr.Zero && *(byte*)Il2Cpp.il2cpp_object_unbox(r) != 0; }
+        public static void SetToggle(IntPtr tg, bool on) { byte b = on ? (byte)1 : (byte)0; Il2Cpp.Invoke(M("UnityEngine.UI", "Toggle", "set_isOn", 1), tg, (IntPtr)(&b)); }
         public static string TmpText(IntPtr tr)
         {
             var c = GetComponent(tr, "TMPro", "TextMeshProUGUI");

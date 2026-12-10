@@ -1,6 +1,6 @@
 {
-    "version":  "2026.12.11.1",
-    "notes":  "부대창: 부대 지정 묶음 배경이 칸 사이에 깨진 흔적처럼 남던 문제 수정",
+    "version":  "2026.12.11.2",
+    "notes":  "빠른 경기 매치 유형 선택(1대1/2대2 등)을 기억해 다음에 열 때 되살림",
     "files":  [
                   {
                       "url":  "dist/DoW4Launcher.ps1",
@@ -20,7 +20,7 @@
                   {
                       "url":  "dist/pack/BepInEx_pack/BepInEx/patchers/ResourceBarMover.dll",
                       "dst":  "mods\\BepInEx_pack\\BepInEx\\patchers\\ResourceBarMover.dll",
-                      "sha256":  "81fc0ff76309c8d8f3a73ce54efef797194392aa9aa2a4958b4f149f6ccb729e"
+                      "sha256":  "2f8ac7ede69e4bd8cb6773f08934ce6231f4a4877d85593416a2fb192ab7a158"
                   },
                   {
                       "url":  "dist/pack/BepInEx_pack/BepInEx/config/DoW4_DefaultBindings.json",
