@@ -375,6 +375,8 @@ namespace DoW4ResourceBarMover
                 U.SetVec3(_slots[i], "set_position", p);
             }
 
+            FixGroupDecor();
+
             // 테두리: 칸 영역 기준(애니메이션 따라감), 폭은 N열에 맞추고 위로 늘림
             float extraH = (rows - 1) * (h + gap);
             float fLeft = vc[0].x - _mL, fBottom = vc[0].y - _mB;
@@ -459,6 +461,38 @@ namespace DoW4ResourceBarMover
             if (_scroll != IntPtr.Zero) U.SetBehaviourEnabled(_scroll, "UnityEngine.UI", "ScrollRect", on);
         }
 
+        // 부대 지정 묶음(Ctrl+숫자)은 원래 한 줄 배치용 배경(줄무늬+날개 장식)과 번호표를 가짐.
+        // 칸을 격자로 옮긴 뒤에도 배경은 제자리에 남아 칸 사이에 깨진 흔적처럼 보였음: 배경은 숨기고 번호표는 묶음 첫 칸 왼쪽 아래로.
+        static bool _loggedDecor;
+        static void FixGroupDecor()
+        {
+            int ng = U.ChildCount(_content);
+            for (int g = 0; g < ng; g++)
+            {
+                var grp = U.Child(_content, g);
+                if (grp == IntPtr.Zero || !U.ActiveInHierarchy(grp)) continue;
+                var bg = U.FindChild(grp, "BG");
+                if (bg != IntPtr.Zero && Math.Abs(U.GetVec3(bg, "get_localScale").x) > 0.001f)
+                {
+                    U.SetVec3(bg, "set_localScale", new V3 { x = 0, y = 0, z = 1 });
+                    if (!_loggedDecor) { _loggedDecor = true; Plugin.L.LogInfo("부대 지정 묶음 배경 숨김: " + U.Name(grp)); }
+                }
+                var nf = U.FindChild(grp, "NumberFrame");
+                if (nf == IntPtr.Zero || !U.ActiveInHierarchy(nf)) continue;
+                var cc = U.FindChild(grp, "CardContainer");
+                if (cc == IntPtr.Zero) continue;
+                IntPtr first = IntPtr.Zero; int nc = U.ChildCount(cc);
+                for (int i = 0; i < nc; i++) { var c = U.Child(cc, i); if (c != IntPtr.Zero && U.ActiveInHierarchy(c)) { first = c; break; } }
+                if (first == IntPtr.Zero) continue;
+                var fc = U.WorldCorners(first); var nc2 = U.WorldCorners(nf);
+                if (fc == null || nc2 == null) continue;
+                float k = (fc[2].y - fc[0].y) / 183f;   // 원래 배치에서 번호표는 첫 칸 왼쪽 아래에서 4px 바깥
+                float dx = fc[0].x - 4 * k - nc2[0].x, dy = fc[0].y - 4 * k - nc2[0].y;
+                if (Math.Abs(dx) < 0.3f && Math.Abs(dy) < 0.3f) continue;
+                var q = U.GetVec3(nf, "get_position"); q.x += dx; q.y += dy; U.SetVec3(nf, "set_position", q);
+            }
+        }
+
         static readonly List<bool> _slotEmpty = new();
         static void CollectSlots()
         {
@@ -525,6 +559,7 @@ namespace DoW4ResourceBarMover
                 PlaceAt(_toggle, fo[2].x + _toggleOff.x, fo[2].y + _toggleOff.y);
                 SetMasks(true);
                 if (_hbar != IntPtr.Zero) U.SetVec3(_hbar, "set_localScale", new V3 { x = 1, y = 1, z = 1 });
+                if (_content != IntPtr.Zero) { int ng = U.ChildCount(_content); for (int g = 0; g < ng; g++) { var bg = U.FindChild(U.Child(_content, g), "BG"); if (bg != IntPtr.Zero) U.SetVec3(bg, "set_localScale", new V3 { x = 1, y = 1, z = 1 }); } }
                 if (_content != IntPtr.Zero) U.MarkLayout(_content);
                 if (_barHas && U.Alive(_bar)) { U.SetVec3(_bar, "set_position", _barNative); _barHas = false; }
                 Plugin.L.LogInfo("부대창 배치를 원래대로 되돌림");

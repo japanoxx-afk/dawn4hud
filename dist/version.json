@@ -1,6 +1,6 @@
 {
-    "version":  "2026.12.10.3",
-    "notes":  "워기어 구매 키를 같은 키(예: I)로 묶으면 안 산 칸부터 순서대로 구매",
+    "version":  "2026.12.11.1",
+    "notes":  "부대창: 부대 지정 묶음 배경이 칸 사이에 깨진 흔적처럼 남던 문제 수정",
     "files":  [
                   {
                       "url":  "dist/DoW4Launcher.ps1",
@@ -20,7 +20,7 @@
                   {
                       "url":  "dist/pack/BepInEx_pack/BepInEx/patchers/ResourceBarMover.dll",
                       "dst":  "mods\\BepInEx_pack\\BepInEx\\patchers\\ResourceBarMover.dll",
-                      "sha256":  "f0b9251804983229b81eeb05ff45af731b3019a4b192d7475dee91229ce83200"
+                      "sha256":  "81fc0ff76309c8d8f3a73ce54efef797194392aa9aa2a4958b4f149f6ccb729e"
                   },
                   {
                       "url":  "dist/pack/BepInEx_pack/BepInEx/config/DoW4_DefaultBindings.json",
