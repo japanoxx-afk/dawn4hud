@@ -98,7 +98,28 @@ namespace DoW4ResourceBarMover
         }
 
         static readonly Dictionary<string, int> _errAt = new();
+        // 기능별 처리 시간 측정: 10초마다 오래 걸린 기능을 로그에 남김(프레임 드랍 원인 찾기용)
+        static readonly Dictionary<string, (double sum, double max)> _perf = new();
+        static readonly System.Diagnostics.Stopwatch _sw = new();
         static void Safe(string what, Action a)
+        {
+            _sw.Restart();
+            try { SafeInner(what, a); }
+            finally
+            {
+                double ms = _sw.Elapsed.TotalMilliseconds;
+                _perf.TryGetValue(what, out var v); _perf[what] = (v.sum + ms, Math.Max(v.max, ms));
+            }
+        }
+        static void PerfReport()
+        {
+            if (_frame % 600 != 0) return;
+            var bad = new List<string>();
+            foreach (var kv in _perf) if (kv.Value.max > 4 || kv.Value.sum / 600 > 0.5) bad.Add($"{kv.Key} 평균 {kv.Value.sum / 600:0.00}ms 최대 {kv.Value.max:0.0}ms");
+            if (bad.Count > 0) Plugin.L.LogWarning("성능: " + string.Join(", ", bad));
+            _perf.Clear();
+        }
+        static void SafeInner(string what, Action a)
         {
             try { a(); }
             catch (Exception e)
@@ -143,6 +164,7 @@ namespace DoW4ResourceBarMover
                 // 게임 레이아웃이 창을 원래 자리로 되돌린 상태로 마스크 잘림(Cull)을 계산해 두므로, 우리가 다시 옮긴 뒤 잘림을 한 번 더 계산(마우스오버 때 내용이 사라지는 깜빡임 방지)
                 Safe("잘림", () => U.Recull());
                 Diag.Report(_frame);
+                PerfReport();
             }
             catch (Exception e)
             {
@@ -918,7 +940,8 @@ namespace DoW4ResourceBarMover
             if (_state == 0) return;
             var list = _state == 1 ? _orderConf : _buildConf;
             if (list.Count == 0) return;
-            if (frame - _assetFrame > 600 || _assets.Length == 0) { _assetFrame = frame; _assets = FindAssets(); }
+            bool dead = _assets.Length == 0; foreach (var a in _assets) if (!U.Alive(a)) { dead = true; break; }
+            if (dead && frame - _assetFrame > 120) { _assetFrame = frame; _assets = FindAssets(); }   // 전체 에셋 검색은 무거우므로 필요할 때만
             foreach (var asset in _assets)
             {
                 if (!U.Alive(asset)) continue;
@@ -996,6 +1019,9 @@ namespace DoW4ResourceBarMover
         public static void Tick(int frame)
         {
             if (!_anyShared) return;
+            // 꺼 둔 키가 다시 켜졌는지는 매 프레임 확인(가벼움), 워기어 창 읽기는 3프레임마다
+            foreach (var act in _off) if (U.ActionEnabled(act)) U.ActionCall(act, "Disable");
+            if (frame % 3 != 0) return;
             var opts = Options(out var empty);
             if (opts == 0) { if (_off.Count > 0) { Restore(); _lastPick = -2; } return; }
 
@@ -1018,7 +1044,8 @@ namespace DoW4ResourceBarMover
             {
                 _lastPick = sig;
                 Restore();
-                if (frame - _assetFrame > 600 || _assets.Length == 0) { _assetFrame = frame; _assets = BuildKeysAssets(); }
+                bool dead = _assets.Length == 0; foreach (var a in _assets) if (!U.Alive(a)) { dead = true; break; }
+                if (dead) { _assetFrame = frame; _assets = BuildKeysAssets(); }
                 foreach (var a in _assets)
                 {
                     if (!U.Alive(a)) continue;
@@ -1106,7 +1133,9 @@ namespace DoW4ResourceBarMover
 
         public static void Tick(int frame)
         {
-            if (frame % 15 != 3) return;
+            // 대전 중에는 쓰지 않음(전체 체크박스 검색은 무거움). 메뉴 화면에서만 0.5초마다
+            if (frame % 30 != 3) return;
+            if ((SidePanel.AgN != IntPtr.Zero && U.ActiveInHierarchy(SidePanel.AgN)) || Grid.Active) { if (_open) Close(); return; }
             if (_saved == null) Load();
             var arr = U.FindAll("UnityEngine.UI", "Toggle");
             int n = arr == IntPtr.Zero ? 0 : Il2Cpp.ArrayLength(arr);

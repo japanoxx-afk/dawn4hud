@@ -1,6 +1,6 @@
 {
-    "version":  "2026.12.11.2",
-    "notes":  "빠른 경기 매치 유형 선택(1대1/2대2 등)을 기억해 다음에 열 때 되살림",
+    "version":  "2026.12.12.1",
+    "notes":  "프레임 드랍 개선: 대전 중 무거운 검색 작업 제거, 기능별 처리 시간 기록",
     "files":  [
                   {
                       "url":  "dist/DoW4Launcher.ps1",
@@ -20,7 +20,7 @@
                   {
                       "url":  "dist/pack/BepInEx_pack/BepInEx/patchers/ResourceBarMover.dll",
                       "dst":  "mods\\BepInEx_pack\\BepInEx\\patchers\\ResourceBarMover.dll",
-                      "sha256":  "2f8ac7ede69e4bd8cb6773f08934ce6231f4a4877d85593416a2fb192ab7a158"
+                      "sha256":  "e3e7de95f214f13d2e44d291913222845e2111bd1d95270e77a26a0b50e5857d"
                   },
                   {
                       "url":  "dist/pack/BepInEx_pack/BepInEx/config/DoW4_DefaultBindings.json",
