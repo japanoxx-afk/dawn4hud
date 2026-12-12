@@ -174,6 +174,32 @@ namespace DoW4ResourceBarMover
     }
 
     // 자원창 이동
+    // 대전(리플레이 포함) 화면인지 가볍게 확인. 리플레이 플러그인은 부대창·정보창·자원창만 끄고 HUD 뿌리는 켜 두므로,
+    // '창이 안 보임'을 '메뉴 화면'으로 착각해 무거운 전체 검색을 반복하지 않도록 함
+    static unsafe class Hud
+    {
+        static IntPtr _box; static int _at = -1000; static bool _in;
+        public static bool InBattle(int frame)
+        {
+            if (frame - _at < 15) return _in;
+            _at = frame; _in = false;
+            if (!U.Alive(_box) || !U.ActiveInHierarchy(_box)) _box = U.FindTransform("WindowContainer/InGameHud");
+            if (_box == IntPtr.Zero) return false;
+            int n = U.ChildCount(_box);
+            for (int i = 0; i < n && !_in; i++) { var c = U.Child(_box, i); if (c != IntPtr.Zero && U.ActiveInHierarchy(c)) _in = true; }
+            return _in;
+        }
+        // 창은 꺼져 있지만 그 창이 속한 진영 HUD 는 켜져 있음 = 잠시 숨긴 것(다시 찾을 필요 없음)
+        public static bool Hidden(IntPtr part)
+        {
+            if (!U.Alive(part) || U.ActiveInHierarchy(part)) return false;
+            IntPtr cur = part, parent = U.Parent(part); int guard = 0;
+            while (parent != IntPtr.Zero && parent != _box && guard++ < 20) { cur = parent; parent = U.Parent(cur); }
+            return parent != IntPtr.Zero && U.ActiveInHierarchy(cur);
+        }
+        public static bool Shown(IntPtr part) => U.Alive(part) && U.ActiveInHierarchy(part);
+    }
+
     static unsafe class Mover
     {
         static IntPtr _target, _anchor;
@@ -184,26 +210,40 @@ namespace DoW4ResourceBarMover
 
         public static void Tick(int frame)
         {
-            if (frame % 30 == 0) // 0.5초마다 다시 찾기(장면 전환/HUD 재생성/진영별 HUD 대응)
+            if (frame % 30 == 0 && !FrameHook.Pre)
             {
+                if (!Hud.InBattle(frame)) { _target = _anchor = IntPtr.Zero; _scanGap = 120; }
+                else if (Hud.Hidden(_cA) || Hud.Hidden(_lastA)) { _target = _anchor = IntPtr.Zero; }
+                else if (!(Hud.Shown(_target) && Hud.Shown(_anchor))) Locate(frame);
+                if (_anchor != IntPtr.Zero) _lastA = _anchor;
+            }
+            if (_target == IntPtr.Zero || _anchor == IntPtr.Zero) return;
+            if (!U.Alive(_target) || !U.Alive(_anchor)) { _target = _anchor = IntPtr.Zero; return; }
+            if (!U.ActiveInHierarchy(_target) || !U.ActiveInHierarchy(_anchor)) return;
+            if (frame % 30 == 0) EnsureParent();
+            Place(frame);
+        }
+        static IntPtr _lastA; static int _scanGap = 120;
+
+        static void Locate(int frame)
+        {
                 _target = FindTarget();
                 _anchor = string.IsNullOrEmpty(Plugin.AnchorPath.Value) ? IntPtr.Zero : U.FindTransform(Plugin.AnchorPath.Value);
                 if (_target == IntPtr.Zero && U.Alive(_cT) && U.ActiveInHierarchy(_cT)) _target = _cT;
                 if (_anchor == IntPtr.Zero && U.Alive(_cA) && U.ActiveInHierarchy(_cA)) _anchor = _cA;
-                if ((_target == IntPtr.Zero || _anchor == IntPtr.Zero) && frame - _lastScan >= 120)
+                if ((_target == IntPtr.Zero || _anchor == IntPtr.Zero) && frame - _lastScan >= _scanGap)
                 {
                     _lastScan = frame;
                     ScanByName();
                     if (_target == IntPtr.Zero) _target = _cT;
                     if (_anchor == IntPtr.Zero) _anchor = _cA;
+                    _scanGap = _target != IntPtr.Zero && _anchor != IntPtr.Zero ? 120 : Math.Min(3600, _scanGap * 2);   // 못 찾으면 점점 드물게
                 }
                 if (_target == IntPtr.Zero && !_loggedMissing && frame > 600) { _loggedMissing = true; Plugin.L.LogInfo("자원창 오브젝트를 아직 못 찾았습니다 (메뉴 화면이면 정상)."); }
-            }
-            if (_target == IntPtr.Zero || _anchor == IntPtr.Zero) { Status(frame, "대상 없음 target=" + (_target != IntPtr.Zero) + " anchor=" + (_anchor != IntPtr.Zero)); return; }
-            if (!U.Alive(_target) || !U.Alive(_anchor)) { _target = _anchor = IntPtr.Zero; return; }
-            if (!U.ActiveInHierarchy(_target) || !U.ActiveInHierarchy(_anchor)) { Status(frame, "비활성"); return; }
-            if (frame % 30 == 0) EnsureParent();
+        }
 
+        static void Place(int frame)
+        {
             var a = U.WorldCorners(_anchor);   // 0:좌하 1:좌상 2:우상 3:우하
             var t = U.WorldCorners(_target);
             if (a == null || t == null) return;
@@ -339,7 +379,7 @@ namespace DoW4ResourceBarMover
         public static void Tick(int frame)
         {
             if (!Plugin.GridEnabled.Value) { Active = false; if (_applied) Restore(); return; }
-            if (frame % 30 == 0 || _frameObj == IntPtr.Zero)
+            if (frame % (_frameObj == IntPtr.Zero ? 10 : 30) == 0 && !FrameHook.Pre && !Hud.Shown(_frameObj) && !Hud.Hidden(_frameObj) && Hud.InBattle(frame))
             {
                 var f = FindFrame();
                 // ESC 메뉴 등으로 HUD가 잠시 꺼져 못 찾을 때는 기존 대상을 유지(다시 잡으면 이미 바뀐 크기를 원본으로 착각함)
@@ -706,7 +746,7 @@ namespace DoW4ResourceBarMover
         public static void Tick(int frame)
         {
             bool on = Plugin.SideEnabled.Value && Grid.Active;
-            if (frame % 30 == 0 || _t == IntPtr.Zero)
+            if (frame % (_t == IntPtr.Zero ? 10 : 30) == 5 && !FrameHook.Pre && !Hud.Shown(_t) && !Hud.Hidden(_t) && Hud.InBattle(frame))
             {
                 var f = U.FindTransform(Plugin.SidePath.Value);
                 var gb = Grid.Bar;
@@ -1133,9 +1173,20 @@ namespace DoW4ResourceBarMover
 
         public static void Tick(int frame)
         {
-            // 대전 중에는 쓰지 않음(전체 체크박스 검색은 무거움). 메뉴 화면에서만 0.5초마다
-            if (frame % 30 != 3) return;
-            if ((SidePanel.AgN != IntPtr.Zero && U.ActiveInHierarchy(SidePanel.AgN)) || Grid.Active) { if (_open) Close(); return; }
+            // 전체 체크박스 검색은 무거우므로(30~100ms) 메뉴 화면에서 클릭/Enter 를 뗀 직후에만 몇 번 찾음. 대전·리플레이 중에는 하지 않음
+            bool down = (GetAsyncKeyState(0x01) & 0x8000) != 0 || (GetAsyncKeyState(0x0D) & 0x8000) != 0;
+            if (_wasDown && !down) _clickAt = frame;
+            _wasDown = down;
+            if (_open)
+            {
+                // 창이 열려 있는 동안은 찾아 둔 체크박스만 확인(가벼움)
+                foreach (var f in _tgs) if (!U.Alive(f.tg) || !U.ActiveInHierarchy(f.tr)) { Close(); return; }
+                if (frame % (_checks < 3 ? 15 : 5) == 0) Check();
+                return;
+            }
+            int since = frame - _clickAt;
+            if (since != 12 && since != 40 && since != 100) return;
+            if (Hud.InBattle(frame)) return;
             if (_saved == null) Load();
             var arr = U.FindAll("UnityEngine.UI", "Toggle");
             int n = arr == IntPtr.Zero ? 0 : Il2Cpp.ArrayLength(arr);
@@ -1165,8 +1216,18 @@ namespace DoW4ResourceBarMover
                 return;
             }
             found.Sort((a, b) => b.y.CompareTo(a.y));   // 위에서 아래 순서
+            _tgs.Clear(); foreach (var f in found) _tgs.Add((f.tg, U.TransformOf(f.tg), f.path));
+            _open = true; _checks = 0; _cur.Clear();
+            Check();
+        }
+        [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
+        static bool _wasDown; static int _clickAt = -1000;
+        static readonly List<(IntPtr tg, IntPtr tr, string path)> _tgs = new();
+
+        static void Check()
+        {
+            var found = _tgs;
             string Key(int i) => $"n{found.Count}_{i}";
-            if (!_open) { _open = true; _checks = 0; _cur.Clear(); }
             // 창이 뜬 직후 게임이 기본값을 한 번 더 넣을 수 있어 처음 세 번(약 0.5초)은 저장값을 다시 맞춤. 그 뒤 사용자가 바꾼 값을 기록
             if (_checks < 3)
             {
