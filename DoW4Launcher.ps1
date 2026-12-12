@@ -351,6 +351,13 @@ function Install-Mod {
 function Remove-Mod {
     if (Test-GameRunning) { throw '게임을 종료한 뒤 제거하세요.' }
     if (-not $GameExeDir) { throw '게임 폴더를 먼저 지정하세요.' }
+    # 다른 BepInEx 모드(리플레이 플러그인 등)가 있으면 BepInEx 는 남기고 HUD 패치 파일만 지움
+    $others = @(Get-ChildItem (Join-Path $GameExeDir 'BepInEx\plugins'), (Join-Path $GameExeDir 'BepInEx\patchers') -Recurse -Filter *.dll -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'ResourceBarMover.dll' })
+    if ($others.Count -gt 0) {
+        $own = Join-Path $GameExeDir 'BepInEx\patchers\ResourceBarMover.dll'
+        if (Test-Path $own) { Remove-Item $own -Force }
+        return
+    }
     foreach ($n in $ModTopLevel) {
         $p = Join-Path $GameExeDir $n
         if (Test-Path $p) { Remove-Item $p -Recurse -Force }
