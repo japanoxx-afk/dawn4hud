@@ -26,7 +26,7 @@ namespace DoW4ResourceBarMover
         internal static ConfigEntry<float> OffsetX, OffsetY;
         internal static ConfigEntry<bool> DumpOnStart;
         internal static ConfigEntry<bool> GridEnabled;
-        internal static ConfigEntry<int> GridColumns;
+        internal static ConfigEntry<int> GridColumns, GridMaxRows;
         internal static ConfigEntry<float> GridRowGap, GridShiftX;
         internal static ConfigEntry<bool> SideEnabled, BuildKeyPriority, AutoCollapse;
         internal static ConfigEntry<string> SidePath;
@@ -47,6 +47,7 @@ namespace DoW4ResourceBarMover
             DumpOnStart = Config.Bind("Debug", "ClassDump", true, "시작할 때 관련 클래스 목록을 class_dump.txt 에 기록");
             GridEnabled = Config.Bind("Grid", "Enabled", true, "부대창 칸을 여러 줄로 배치");
             GridColumns = Config.Bind("Grid", "Columns", 10, "한 줄에 놓을 칸 수");
+            GridMaxRows = Config.Bind("Grid", "MaxRows", 2, "부대창에 보일 최대 줄 수. 넘치면 부대창 위에서 마우스 휠로 넘겨 봄");
             GridRowGap = Config.Bind("Grid", "RowGap", 4f, "줄 사이 간격(픽셀)");
             GridShiftX = Config.Bind("Grid", "ShiftX", -80f, "부대창 전체를 가로로 이동(1440p 기준 픽셀, -왼쪽)");
             SideEnabled = Config.Bind("Side", "Enabled", true, "유닛/건물 정보창을 부대창 오른쪽 옆에 표시");
@@ -399,6 +400,52 @@ namespace DoW4ResourceBarMover
     }
 
     // 부대창 칸을 N열 여러 줄로 배치 (카드 크기 유지, 부대창 테두리는 위로 늘림)
+    // 마우스 휠 읽기: 게임은 새 Input System 을 쓰고 부대창 ScrollRect 는 칸 배치 때문에 꺼 두므로,
+    // 윈도우 저수준 마우스 훅으로 휠 값만 모아 둔다(전용 스레드, 휠 값만 더하고 바로 넘김)
+    static class Wheel
+    {
+        delegate IntPtr HookProc(int code, IntPtr w, IntPtr l);
+        [DllImport("user32.dll")] static extern IntPtr SetWindowsHookExW(int id, HookProc fn, IntPtr mod, uint tid);
+        [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr h, int code, IntPtr w, IntPtr l);
+        [DllImport("user32.dll")] static extern int GetMessageW(out MSG m, IntPtr h, uint a, uint b);
+        [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandleW(IntPtr name);
+        [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
+        [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr h, ref POINT p);
+        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+        [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
+        [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr hwnd; public uint msg; public IntPtr w, l; public uint time; public POINT pt; }
+        static HookProc _proc; static Thread _t; static int _acc;
+        public static void Start()
+        {
+            if (_t != null) return;
+            _t = new Thread(() =>
+            {
+                _proc = Proc;
+                var h = SetWindowsHookExW(14, _proc, GetModuleHandleW(IntPtr.Zero), 0);   // WH_MOUSE_LL
+                if (h == IntPtr.Zero) { Plugin.L.LogWarning("부대창 휠: 마우스 훅 설치 실패 " + Marshal.GetLastWin32Error()); return; }
+                Plugin.L.LogInfo("부대창 휠 스크롤 준비");
+                while (GetMessageW(out _, IntPtr.Zero, 0, 0) > 0) { }
+            }) { IsBackground = true, Name = "DoW4 squad wheel" };
+            _t.Start();
+        }
+        static IntPtr Proc(int code, IntPtr w, IntPtr l)
+        {
+            if (code >= 0 && (long)w == 0x020A) Interlocked.Add(ref _acc, (short)(Marshal.ReadInt32(l, 8) >> 16));
+            return CallNextHookEx(IntPtr.Zero, code, w, l);
+        }
+        public static int Take() => Interlocked.Exchange(ref _acc, 0);
+        public static bool MouseOver(V3[] c)
+        {
+            if (c == null || !GetCursorPos(out var p)) return false;
+            var h = GetForegroundWindow(); GetWindowThreadProcessId(h, out var pid);
+            if (pid != (uint)Environment.ProcessId) return false;
+            ScreenToClient(h, ref p);
+            float x = p.X, y = U.ScreenH() - p.Y;
+            return x >= c[0].x && x <= c[2].x && y >= c[0].y && y <= c[2].y;
+        }
+    }
+
     static unsafe class Grid
     {
         const string ViewportRel = "ScrollViewContainer/UnitCardScrollView/Viewport";
@@ -414,7 +461,7 @@ namespace DoW4ResourceBarMover
         internal static void Reset() { _frameObj = _bar = _viewport = IntPtr.Zero; _inited = false; _applied = false; _stable = 0; Active = false; _barHas = false; } internal static float FrameRight, FrameBottom, FrameTop; internal static bool Active;
         static V3 _buildOff, _toggleOff;        // 원래 테두리 오른쪽 위 기준 위치 차이
         static readonly List<IntPtr> _slots = new();
-        static int _lastLogN = -1;
+        static int _lastLogN = -1, _lastLogOff, _rowOff;
 
         static IntPtr FindFrame()
         {
@@ -458,7 +505,16 @@ namespace DoW4ResourceBarMover
                 if (_slotEmpty[i]) { _slots.RemoveAt(i); _slotEmpty.RemoveAt(i); }
             int n = _slots.Count;
             if (n == 0) return;
-            int rows = (n + cols - 1) / cols;
+            int allRows = (n + cols - 1) / cols;
+            // 부대가 많으면 줄이 계속 늘어 화면을 덮었음: 최대 MaxRows 줄만 보이고 나머지는 부대창 위에서 마우스 휠로 넘김
+            int rows = Math.Min(allRows, Math.Max(1, Plugin.GridMaxRows.Value));
+            int maxOff = allRows - rows;
+            int wheel = Wheel.Take();
+            if (wheel != 0 && maxOff > 0 && Wheel.MouseOver(U.WorldCorners(_frameObj)))
+                _rowOff += wheel > 0 ? -1 : 1;                 // 휠 위로 = 앞 줄, 아래로 = 뒷 줄
+            if (_rowOff > maxOff) _rowOff = maxOff;
+            if (_rowOff < 0) _rowOff = 0;
+            if (maxOff > 0) Wheel.Start();
             float gap = Plugin.GridRowGap.Value;
 
             var vc = U.WorldCorners(_viewport);
@@ -474,9 +530,10 @@ namespace DoW4ResourceBarMover
 
             for (int i = 0; i < n; i++)
             {
-                int col = i % cols, row = i / cols;
+                int col = i % cols, row = i / cols - _rowOff;
                 float wantX = left + col * w;
-                float wantY = top - h + (rows - 1 - row) * (h + gap);
+                float wantY = row >= 0 && row < rows ? top - h + (rows - 1 - row) * (h + gap)
+                                                     : -U.ScreenH() * 4f;   // 보이지 않는 줄: 화면 아래 밖으로
                 var c = i == 0 ? s0 : U.WorldCorners(_slots[i]);
                 if (c == null) continue;
                 float dx = wantX - c[0].x, dy = wantY - c[0].y;
@@ -499,7 +556,7 @@ namespace DoW4ResourceBarMover
             PlaceAt(_build, newRight + _buildOff.x, newTop + _buildOff.y);
             PlaceAt(_toggle, newRight + _toggleOff.x, newTop + _toggleOff.y);
             _applied = true;
-            if (n != _lastLogN) { _lastLogN = n; Plugin.L.LogInfo($"부대창 배치: {n}칸 -> {rows}줄 x {cols}열, 칸 {w:0.#}x{h:0.#}, 테두리 x={fLeft:0}..{newRight:0} y={fBottom:0}..{newTop:0}"); }
+            if (n != _lastLogN || _rowOff != _lastLogOff) { _lastLogN = n; _lastLogOff = _rowOff; Plugin.L.LogInfo($"부대창 배치: {n}칸 -> {allRows}줄 중 {_rowOff + 1}~{_rowOff + rows}줄 표시 x {cols}열, 칸 {w:0.#}x{h:0.#}, 테두리 x={fLeft:0}..{newRight:0} y={fBottom:0}..{newTop:0}"); }
         }
 
         // 부대창 전체를 가로로 이동(미니맵 쪽). 게임이 위치를 다시 잡으면 그 값을 새 기준으로 삼음
