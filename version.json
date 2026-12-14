@@ -1,6 +1,6 @@
 {
-    "version": "2026.12.14.6",
-    "notes": "모드 설치 탭에 [관전 슬롯 켜기] 추가(끄면 1대1 맵의 관전석이 사라지고 리플레이는 그대로). 같은 방의 모두가 같은 설정이어야 합니다. (이전: 부대창 최대 2줄 + 마우스 휠, 리플레이 0.5.1 포함, 에러 리포트 보내기)",
+    "version": "2026.12.14.7",
+    "notes": "Alt+휠버튼으로 시점을 돌려도 미니맵은 돌지 않고 고정. (이전: 관전 슬롯 켜기/끄기, 부대창 최대 2줄 + 마우스 휠, 리플레이 0.5.1 포함, 에러 리포트 보내기)",
     "files": [
         {
             "url": "dist/DoW4Launcher.ps1",
@@ -20,7 +20,7 @@
         {
             "url": "dist/pack/BepInEx_pack/BepInEx/patchers/ResourceBarMover.dll",
             "dst": "mods\\BepInEx_pack\\BepInEx\\patchers\\ResourceBarMover.dll",
-            "sha256": "38ae8b0c52955b7aeb7f3d570d3024ea7addcd64003e826c4eb60a2e995841b3"
+            "sha256": "9f2ac661b833fdb4e04bfa491833a0aa7afd1d94bed5b7edb3c99f81187a108c"
         },
         {
             "url": "dist/pack/BepInEx_pack/BepInEx/config/DoW4_DefaultBindings.json",

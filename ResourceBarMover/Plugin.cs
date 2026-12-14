@@ -27,6 +27,7 @@ namespace DoW4ResourceBarMover
         internal static ConfigEntry<bool> DumpOnStart;
         internal static ConfigEntry<bool> GridEnabled;
         internal static ConfigEntry<int> GridColumns, GridMaxRows;
+        internal static ConfigEntry<bool> MinimapLock;
         internal static ConfigEntry<float> GridRowGap, GridShiftX;
         internal static ConfigEntry<bool> SideEnabled, BuildKeyPriority, AutoCollapse;
         internal static ConfigEntry<string> SidePath;
@@ -47,6 +48,7 @@ namespace DoW4ResourceBarMover
             DumpOnStart = Config.Bind("Debug", "ClassDump", true, "시작할 때 관련 클래스 목록을 class_dump.txt 에 기록");
             GridEnabled = Config.Bind("Grid", "Enabled", true, "부대창 칸을 여러 줄로 배치");
             GridColumns = Config.Bind("Grid", "Columns", 10, "한 줄에 놓을 칸 수");
+            MinimapLock = Config.Bind("Minimap", "LockRotation", true, "Alt+휠버튼으로 시점을 돌려도 미니맵은 돌지 않고 처음 방향 그대로");
             GridMaxRows = Config.Bind("Grid", "MaxRows", 2, "부대창에 보일 최대 줄 수. 넘치면 부대창 위에서 마우스 휠로 넘겨 봄");
             GridRowGap = Config.Bind("Grid", "RowGap", 4f, "줄 사이 간격(픽셀)");
             GridShiftX = Config.Bind("Grid", "ShiftX", -80f, "부대창 전체를 가로로 이동(1440p 기준 픽셀, -왼쪽)");
@@ -146,6 +148,7 @@ namespace DoW4ResourceBarMover
                     Safe("부대창", () => Grid.Tick(_frame));
                     Safe("정보창", () => SidePanel.Tick(_frame));
                     if (Plugin.Enabled.Value) Safe("자원창", () => Mover.Tick(_frame));
+                    Safe("미니맵", () => MinimapLock.Tick(_frame));
                 }
                 catch { }
                 finally { Pre = false; }
@@ -161,6 +164,7 @@ namespace DoW4ResourceBarMover
                 Safe("부대창", () => Grid.Tick(_frame));
                 Safe("정보창", () => SidePanel.Tick(_frame));
                 if (Plugin.Enabled.Value) Safe("자원창", () => Mover.Tick(_frame));
+                Safe("미니맵", () => MinimapLock.Tick(_frame));
                 Safe("리플레이HUD", () => ReplayHudSync.Tick(_frame));
                 Safe("건설키", () => BuildKeys.Tick(_frame));
                 Safe("메뉴접기", () => BuildMenuAuto.Tick(_frame));
@@ -400,6 +404,53 @@ namespace DoW4ResourceBarMover
     }
 
     // 부대창 칸을 N열 여러 줄로 배치 (카드 크기 유지, 부대창 테두리는 위로 늘림)
+    // 미니맵 회전 고정: 게임은 시점을 돌리면(Alt+휠버튼) 미니맵(MiniMap/Map)을 같이 돌림.
+    // 경기 시작 때 미니맵 방향을 기억해 두고 매 프레임 그 방향으로 되돌림. 시야 표시(CameraFrustum)는 Map 안에 있어 돌아간 시점 방향을 그대로 보여 줌
+    static unsafe class MinimapLock
+    {
+        static IntPtr _map; static float _lockZ; static bool _has, _logged, _wasIn; static int _waitTo;
+        public static void Tick(int frame)
+        {
+            if (!Plugin.MinimapLock.Value) return;
+            // 경기마다 시작 방향이 다를 수 있으므로 새 경기에 들어오면 다시 기억
+            if (!FrameHook.Pre) { bool inB = Hud.InBattle(frame); if (!inB) { _wasIn = false; return; } if (!_wasIn) { _wasIn = true; _has = false; _waitTo = frame + 90; } }
+            if (frame < _waitTo) return;        // 경기 시작 카메라가 자리 잡을 때까지 1.5초 기다림
+            if (!U.Alive(_map) || (frame % 60 == 0 && !FrameHook.Pre && !U.ActiveInHierarchy(_map)))
+            {
+                if (FrameHook.Pre || frame % 30 != 0) return;
+                var m = Find();
+                if (m != _map) { _map = m; _has = false; }
+                if (_map == IntPtr.Zero) return;
+            }
+            if (!U.ActiveInHierarchy(_map)) return;
+            var e = U.GetVec3(_map, "get_localEulerAngles");
+            if (!_has)
+            {
+                _lockZ = e.z; _has = true;
+                if (!_logged) { _logged = true; Plugin.L.LogInfo($"미니맵 회전 고정: {_lockZ:0.#}도 ({U.PathOf(_map)})"); }
+                return;
+            }
+            float d = Math.Abs(((e.z - _lockZ) % 360f + 540f) % 360f - 180f);
+            if (d < 0.01f) return;
+            e.z = _lockZ;
+            U.SetVec3(_map, "set_localEulerAngles", e);
+        }
+        static IntPtr Find()
+        {
+            var hud = U.FindTransform("WindowContainer/InGameHud");
+            if (hud == IntPtr.Zero) return IntPtr.Zero;
+            int n = U.ChildCount(hud);
+            for (int i = 0; i < n; i++)
+            {
+                var c = U.Child(hud, i);
+                if (c == IntPtr.Zero || !U.ActiveInHierarchy(c)) continue;
+                var m = U.FindChild(c, "MiniMap/Map");
+                if (m != IntPtr.Zero) return m;
+            }
+            return IntPtr.Zero;
+        }
+    }
+
     // 마우스 휠 읽기: 게임은 새 Input System 을 쓰고 부대창 ScrollRect 는 칸 배치 때문에 꺼 두므로,
     // 윈도우 저수준 마우스 훅으로 휠 값만 모아 둔다(전용 스레드, 휠 값만 더하고 바로 넘김)
     static class Wheel
