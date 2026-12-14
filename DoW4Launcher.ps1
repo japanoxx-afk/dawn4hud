@@ -1019,6 +1019,10 @@ function Update-ModState {
         $st = "HUD 패치: $hud    ·    리플레이/관전 플러그인: $rp"
     }
     $lblModState.Text = $st
+    $script:specSync = $true
+    $chkSpec.Enabled = [bool]($GameExeDir -and (Test-ReplayInstalled))
+    $chkSpec.Checked = -not (Test-SpectatorOff)
+    $script:specSync = $false
     if (-not $txtGameDir.Focused) { $txtGameDir.Text = $(if ($GameExeDir) { $GameExeDir } else { '' }) }
 }
 
@@ -1036,6 +1040,26 @@ $lblGameDir = New-Object Windows.Forms.Label; $lblGameDir.Location = '20,94'; $l
 $txtGameDir = New-Object Windows.Forms.TextBox; $txtGameDir.Location = '92,91'; $txtGameDir.Size = '608,23'
 $btnGameDirApply = New-Object Windows.Forms.Button; $btnGameDirApply.Location = '706,90'; $btnGameDirApply.Size = '70,24'; $btnGameDirApply.Text = '적용'
 $btnLog = New-Object Windows.Forms.Button; $btnLog.Location = '710,147'; $btnLog.Size = '150,36'; $btnLog.Text = '로그 파일 위치 열기'
+# 관전 슬롯(1대1 맵의 세 번째 자리 'Spectator'): 리플레이 플러그인 공식 스위치 = BepInEx\observer\spectator_maps_off 빈 파일
+function Get-SpectatorOffFile { if ($GameExeDir) { Join-Path $GameExeDir 'BepInEx\observer\spectator_maps_off' } }
+function Test-SpectatorOff { $f = Get-SpectatorOffFile; [bool]($f -and (Test-Path $f)) }
+$chkSpec = New-Object Windows.Forms.CheckBox; $chkSpec.Location = '22,192'; $chkSpec.Size = '200,24'; $chkSpec.Text = '관전 슬롯 켜기 (1대1)'
+$tipSpec = New-Object Windows.Forms.ToolTip
+$tipSpec.SetToolTip($chkSpec, "1대1 맵에 세 번째 자리 'Spectator'(관전석)를 만듭니다.`r`n끄면 맵이 원래대로 2자리가 됩니다. 리플레이 보기(F10)는 그대로 됩니다.`r`n같은 방의 모두가 같은 설정이어야 합니다. 다르면 게임이 어긋날 수 있습니다.")
+$script:specSync = $false
+$chkSpec.Add_CheckedChanged({
+    if ($script:specSync) { return }
+    $want = $chkSpec.Checked
+    $revert = { $script:specSync = $true; $chkSpec.Checked = -not $want; $script:specSync = $false }
+    if (Test-GameRunning) { & $revert; Show-Info '게임을 끈 뒤에 바꿔 주세요. (게임을 켤 때 적용됩니다)'; return }
+    $f = Get-SpectatorOffFile
+    if (-not $f -or -not (Test-Path (Split-Path $f -Parent))) { & $revert; Show-Info '리플레이/관전 플러그인을 먼저 설치하세요.'; return }
+    try {
+        if ($want) { Remove-Item $f -Force -ErrorAction Stop } else { [IO.File]::WriteAllBytes($f, [byte[]]@()) }
+        $lblModState.Text = "관전 슬롯: $(if ($want) { '켬' } else { '끔' }) (다음에 게임을 켤 때 적용, 같은 방의 모두가 같은 설정이어야 합니다)"
+    } catch { & $revert; Show-Info "바꾸지 못했습니다: $_" }
+})
+$tabMod.Controls.Add($chkSpec)
 $tabMod.Controls.AddRange(@($btnAllInstall, $btnModInstall, $btnReplayInstall, $btnGameDir, $btnModRemove, $btnReplayRemove, $lnkReplay, $lblGameDir, $txtGameDir, $btnGameDirApply, $btnLog))
 function Set-GameDirFromPath([string]$path) {
     $path = $path.Trim().Trim('"')
