@@ -1,11 +1,11 @@
 {
-    "version": "2026.12.14.8",
-    "notes": "'게임 실행' 탭에 [업데이트 내역 보기] 버튼 추가. (이전: 미니맵 회전 고정, 관전 슬롯 켜기/끄기, 부대창 최대 2줄 + 마우스 휠)",
+    "version": "2026.12.14.9",
+    "notes": "관전 슬롯을 리플레이와 따로 설치/제거하는 [관전 슬롯 설치] / [관전 슬롯 제거] 버튼. (이전: 업데이트 내역 보기, 미니맵 회전 고정, 부대창 최대 2줄)",
     "files": [
         {
             "url": "dist/DoW4Launcher.ps1",
             "dst": "DoW4Launcher.ps1",
-            "sha256": "7087527cfa5d4ca885c1493f55048bcae64b05d9b29af26e7f7f461dc3a588fc"
+            "sha256": "b58c4dd75bfe02f7f3a5f319f24380e0afd53948022419c6188ec109c8206afb"
         },
         {
             "url": "dist/DoW4Launcher.bat",
@@ -45,7 +45,7 @@
         {
             "url": "dist/CHANGELOG.txt",
             "dst": "CHANGELOG.txt",
-            "sha256": "7a061dd91baf9183ab3832c18954bab07be7502b5b0f1cb548ba73c500d76e33"
+            "sha256": "be83e9dba49205f80eebc0efb1a1862af27a3cf150513ab43172b16356317ea1"
         }
     ]
 }

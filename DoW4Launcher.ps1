@@ -301,7 +301,7 @@ $ModTopLevel = @('BepInEx', 'dotnet', '.doorstop_version', 'changelog.txt', 'doo
 function Test-ModInstalled { [bool]$GameExeDir -and (Test-Path (Join-Path $GameExeDir 'winhttp.dll')) -and (Test-Path (Join-Path $GameExeDir 'BepInEx\patchers\ResourceBarMover.dll')) }
 
 function Get-ModSettings {
-    $s = [ordered]@{ Enabled = $true; TargetPath = ''; AnchorPath = ''; OffsetX = 0; OffsetY = 6; GridEnabled = $true; GridColumns = 10; GridRowGap = 4; SideEnabled = $true }
+    $s = [ordered]@{ Enabled = $true; TargetPath = ''; AnchorPath = ''; OffsetX = 0; OffsetY = 6; GridEnabled = $true; GridColumns = 10; GridRowGap = 4; SideEnabled = $true; Spectator = $true }
     if (Test-Path $ModSettingsFile) {
         try { $j = [IO.File]::ReadAllText($ModSettingsFile, [Text.Encoding]::UTF8) | ConvertFrom-Json; foreach ($p in $j.PSObject.Properties) { $s[$p.Name] = $p.Value } } catch { }
     }
@@ -454,6 +454,8 @@ function Install-Replay([scriptblock]$Progress) {
         Get-ChildItem (Join-Path $GameExeDir 'BepInEx\plugins') -Recurse -Filter 'Dow4Replays.dll' -ErrorAction SilentlyContinue | Remove-Item -Force
         # 이미 HUD 패치를 깔았으면 BepInEx 설정(BepInEx.cfg)은 그대로 둠
         Copy-Item (Join-Path $ex '*') $GameExeDir -Recurse -Force
+        # 관전 슬롯(1대1 맵 관전석)은 따로 설치: 원하지 않으면 관전석 맵 파일(observer\maps, maps_solo)은 빼 둠
+        if (-not (Get-ModSettings).Spectator) { Remove-SpectatorFiles }
         # 예전 런처가 로더를 일반판으로 덮어 interop 생성이 실패했던 PC: 실패한 흔적을 지워 다음 실행 때 다시 만들게 함
         $interop = Join-Path $GameExeDir 'BepInEx\interop'
         if ((Test-Path $interop) -and -not (Test-Path (Join-Path $interop 'UnityEngine.CoreModule.dll'))) { Remove-Item $interop -Recurse -Force -ErrorAction SilentlyContinue }
@@ -465,6 +467,50 @@ function Install-Replay([scriptblock]$Progress) {
     }
 }
 
+# ---- 관전 슬롯 (1대1 맵의 세 번째 자리 'Spectator') ----
+# 리플레이 플러그인은 BepInEx\observer\maps, maps_solo 의 맵 파일로 1대1 맵에 관전석을 붙임. 이 폴더가 없으면 관전석 없이 원래 맵 그대로.
+# 리플레이 보기(F10)·관전 패널은 이 파일과 상관없이 동작함
+$SpecDirs = @('maps', 'maps_solo')
+function Test-SpectatorInstalled {
+    if (-not $GameExeDir) { return $false }
+    $obs = Join-Path $GameExeDir 'BepInEx\observer'
+    return [bool](@(Get-ChildItem (Join-Path $obs 'maps') -Filter *.json -ErrorAction SilentlyContinue).Count) -and -not (Test-Path (Join-Path $obs 'spectator_maps_off'))
+}
+function Remove-SpectatorFiles {
+    $obs = Join-Path $GameExeDir 'BepInEx\observer'
+    foreach ($d in $SpecDirs) { Remove-Item (Join-Path $obs $d) -Recurse -Force -ErrorAction SilentlyContinue }
+    Remove-Item (Join-Path $obs 'spectator_maps_off') -Force -ErrorAction SilentlyContinue
+}
+function Set-SpectatorPref([bool]$on) { $s = Get-ModSettings; $s.Spectator = $on; Save-ModSettings $s }
+function Install-Spectator([scriptblock]$Progress) {
+    if (Test-GameRunning) { throw '게임을 종료한 뒤 설치하세요.' }
+    if (-not (Test-ReplayInstalled)) { throw '리플레이/관전 플러그인을 먼저 설치하세요.' }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = Get-ReplayZip $Progress
+    try {
+        if ($Progress) { & $Progress '관전 슬롯 맵 파일 복사하는 중...' }
+        $obs = Join-Path $GameExeDir 'BepInEx\observer'
+        $za = [IO.Compression.ZipFile]::OpenRead($zip.Path)
+        $n = 0
+        try {
+            foreach ($e in $za.Entries) {
+                $name = $e.FullName -replace '\\', '/'
+                if ($name -notmatch '^BepInEx/observer/(maps|maps_solo)/[^/]+$') { continue }
+                $to = Join-Path $obs ($name.Substring('BepInEx/observer/'.Length) -replace '/', '\')
+                New-Item -ItemType Directory -Force (Split-Path $to -Parent) | Out-Null
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $to, $true); $n++
+            }
+        } finally { $za.Dispose() }
+        if ($n -eq 0) { throw "관전 슬롯 맵 파일을 찾지 못했습니다: $($zip.From)" }
+        Remove-Item (Join-Path $obs 'spectator_maps_off') -Force -ErrorAction SilentlyContinue
+        return $n
+    } finally { if ($zip.Temp) { Remove-Item $zip.Path -Force -ErrorAction SilentlyContinue } }
+}
+function Remove-Spectator {
+    if (Test-GameRunning) { throw '게임을 종료한 뒤 제거하세요.' }
+    if (-not $GameExeDir) { throw '게임 폴더를 먼저 지정하세요.' }
+    Remove-SpectatorFiles
+}
 function Remove-Replay {
     if (Test-GameRunning) { throw '게임을 종료한 뒤 제거하세요.' }
     if (-not $GameExeDir) { throw '게임 폴더를 먼저 지정하세요.' }
@@ -1041,13 +1087,10 @@ function Update-ModState {
         $hud = if (Test-ModInstalled) { '설치됨' } else { '설치 안 됨' }
         $rv = Get-ReplayVersion
         $rp = if ($rv) { "설치됨 ($rv)" } elseif (Test-ReplayInstalled) { '설치됨' } else { '설치 안 됨' }
-        $st = "HUD 패치: $hud    ·    리플레이/관전 플러그인: $rp"
+        $sp = if (-not (Test-ReplayInstalled)) { '-' } elseif (Test-SpectatorInstalled) { '설치됨' } else { '설치 안 됨' }
+        $st = "HUD 패치: $hud    ·    리플레이/관전 플러그인: $rp    ·    관전 슬롯: $sp"
     }
     $lblModState.Text = $st
-    $script:specSync = $true
-    $chkSpec.Enabled = [bool]($GameExeDir -and (Test-ReplayInstalled))
-    $chkSpec.Checked = -not (Test-SpectatorOff)
-    $script:specSync = $false
     if (-not $txtGameDir.Focused) { $txtGameDir.Text = $(if ($GameExeDir) { $GameExeDir } else { '' }) }
 }
 
@@ -1058,33 +1101,19 @@ $btnReplayInstall = New-Object Windows.Forms.Button; $btnReplayInstall.Location 
 $btnGameDir = New-Object Windows.Forms.Button; $btnGameDir.Location = '550,147'; $btnGameDir.Size = '150,36'; $btnGameDir.Text = '게임 폴더 선택'
 $btnModRemove = New-Object Windows.Forms.Button; $btnModRemove.Location = '230,189'; $btnModRemove.Size = '150,30'; $btnModRemove.Text = 'HUD 패치 제거'
 $btnReplayRemove = New-Object Windows.Forms.Button; $btnReplayRemove.Location = '390,189'; $btnReplayRemove.Size = '150,30'; $btnReplayRemove.Text = '리플레이 제거'
-$lnkReplay = New-Object Windows.Forms.LinkLabel; $lnkReplay.Location = '550,195'; $lnkReplay.Size = '300,20'; $lnkReplay.Text = '리플레이 플러그인 공식 사이트'
+$lnkReplay = New-Object Windows.Forms.LinkLabel; $lnkReplay.Location = '22,196'; $lnkReplay.Size = '200,20'; $lnkReplay.Text = '리플레이 플러그인 공식 사이트'
 $lnkReplay.Add_LinkClicked({ Start-Process $ReplayPage })
 # 게임 폴더: 경로를 붙여넣고 [적용] (또는 Enter). [게임 폴더 선택]은 주소창에 경로를 붙여넣을 수 있는 파일 찾기 창
 $lblGameDir = New-Object Windows.Forms.Label; $lblGameDir.Location = '20,94'; $lblGameDir.Size = '70,20'; $lblGameDir.Text = '게임 폴더:'
 $txtGameDir = New-Object Windows.Forms.TextBox; $txtGameDir.Location = '92,91'; $txtGameDir.Size = '608,23'
 $btnGameDirApply = New-Object Windows.Forms.Button; $btnGameDirApply.Location = '706,90'; $btnGameDirApply.Size = '70,24'; $btnGameDirApply.Text = '적용'
 $btnLog = New-Object Windows.Forms.Button; $btnLog.Location = '710,147'; $btnLog.Size = '150,36'; $btnLog.Text = '로그 파일 위치 열기'
-# 관전 슬롯(1대1 맵의 세 번째 자리 'Spectator'): 리플레이 플러그인 공식 스위치 = BepInEx\observer\spectator_maps_off 빈 파일
-function Get-SpectatorOffFile { if ($GameExeDir) { Join-Path $GameExeDir 'BepInEx\observer\spectator_maps_off' } }
-function Test-SpectatorOff { $f = Get-SpectatorOffFile; [bool]($f -and (Test-Path $f)) }
-$chkSpec = New-Object Windows.Forms.CheckBox; $chkSpec.Location = '22,192'; $chkSpec.Size = '200,24'; $chkSpec.Text = '관전 슬롯 켜기 (1대1)'
+$btnSpecInstall = New-Object Windows.Forms.Button; $btnSpecInstall.Location = '550,189'; $btnSpecInstall.Size = '150,30'; $btnSpecInstall.Text = '관전 슬롯 설치'
+$btnSpecRemove = New-Object Windows.Forms.Button; $btnSpecRemove.Location = '710,189'; $btnSpecRemove.Size = '150,30'; $btnSpecRemove.Text = '관전 슬롯 제거'
 $tipSpec = New-Object Windows.Forms.ToolTip
-$tipSpec.SetToolTip($chkSpec, "1대1 맵에 세 번째 자리 'Spectator'(관전석)를 만듭니다.`r`n끄면 맵이 원래대로 2자리가 됩니다. 리플레이 보기(F10)는 그대로 됩니다.`r`n같은 방의 모두가 같은 설정이어야 합니다. 다르면 게임이 어긋날 수 있습니다.")
-$script:specSync = $false
-$chkSpec.Add_CheckedChanged({
-    if ($script:specSync) { return }
-    $want = $chkSpec.Checked
-    $revert = { $script:specSync = $true; $chkSpec.Checked = -not $want; $script:specSync = $false }
-    if (Test-GameRunning) { & $revert; Show-Info '게임을 끈 뒤에 바꿔 주세요. (게임을 켤 때 적용됩니다)'; return }
-    $f = Get-SpectatorOffFile
-    if (-not $f -or -not (Test-Path (Split-Path $f -Parent))) { & $revert; Show-Info '리플레이/관전 플러그인을 먼저 설치하세요.'; return }
-    try {
-        if ($want) { Remove-Item $f -Force -ErrorAction Stop } else { [IO.File]::WriteAllBytes($f, [byte[]]@()) }
-        $lblModState.Text = "관전 슬롯: $(if ($want) { '켬' } else { '끔' }) (다음에 게임을 켤 때 적용, 같은 방의 모두가 같은 설정이어야 합니다)"
-    } catch { & $revert; Show-Info "바꾸지 못했습니다: $_" }
-})
-$tabMod.Controls.Add($chkSpec)
+$specTip = "1대1 맵에 세 번째 자리 'Spectator'(관전석)를 붙이는 맵 파일입니다 (BepInEx\observer\maps, maps_solo).`r`n제거하면 맵이 원래대로 2자리가 되고, 리플레이 보기(F10)는 그대로 됩니다.`r`n같은 방의 모두가 같은 상태여야 합니다. 다르면 게임이 어긋날 수 있습니다."
+$tipSpec.SetToolTip($btnSpecInstall, $specTip); $tipSpec.SetToolTip($btnSpecRemove, $specTip)
+$tabMod.Controls.AddRange(@($btnSpecInstall, $btnSpecRemove))
 $tabMod.Controls.AddRange(@($btnAllInstall, $btnModInstall, $btnReplayInstall, $btnGameDir, $btnModRemove, $btnReplayRemove, $lnkReplay, $lblGameDir, $txtGameDir, $btnGameDirApply, $btnLog))
 function Set-GameDirFromPath([string]$path) {
     $path = $path.Trim().Trim('"')
@@ -1147,7 +1176,15 @@ function Read-ModForm {
 }
 
 # 오래 걸리는 작업 중에는 버튼을 잠그고 상태 줄에 진행 상황 표시
-$ModButtons = @($btnAllInstall, $btnModInstall, $btnReplayInstall, $btnModRemove, $btnReplayRemove, $btnGameDir)
+$ModButtons = @($btnAllInstall, $btnModInstall, $btnReplayInstall, $btnModRemove, $btnReplayRemove, $btnGameDir, $btnSpecInstall, $btnSpecRemove)
+$btnSpecInstall.Add_Click({
+    if (-not (Ask-YesNo "관전 슬롯(1대1 맵의 관전석)을 설치할까요?`r`n같은 방의 모두가 관전 슬롯을 설치한 상태여야 합니다.")) { return }
+    Invoke-ModJob { $n = Install-Spectator $ShowProgress; Set-SpectatorPref $true; Show-Info "관전 슬롯을 설치했습니다. (맵 파일 $n 개)`r`n다음에 게임을 켤 때 적용됩니다." }
+})
+$btnSpecRemove.Add_Click({
+    if (-not (Ask-YesNo "관전 슬롯을 제거할까요?`r`n1대1 맵이 원래대로 2자리가 되고, 리플레이 보기(F10)는 그대로 됩니다.")) { return }
+    Invoke-ModJob { Remove-Spectator; Set-SpectatorPref $false; Show-Info '관전 슬롯을 제거했습니다. 다음에 게임을 켤 때 적용됩니다.' }
+})
 $ShowProgress = { param($t) $lblModState.Text = $t; [Windows.Forms.Application]::DoEvents() }
 function Invoke-ModJob([scriptblock]$job) {
     foreach ($b in $ModButtons) { $b.Enabled = $false }
