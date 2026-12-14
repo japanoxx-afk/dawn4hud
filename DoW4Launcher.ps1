@@ -300,11 +300,17 @@ $ModTopLevel = @('BepInEx', 'dotnet', '.doorstop_version', 'changelog.txt', 'doo
 
 function Test-ModInstalled { [bool]$GameExeDir -and (Test-Path (Join-Path $GameExeDir 'winhttp.dll')) -and (Test-Path (Join-Path $GameExeDir 'BepInEx\patchers\ResourceBarMover.dll')) }
 
+$DefTarget = 'WindowContainer/InGameHud/InGameHud/ResourceBar/Container/Resources'
+$DefAnchor = 'WindowContainer/InGameHud/InGameHud/UnitBar/UIArt_UnitBarFrameContainer'
 function Get-ModSettings {
-    $s = [ordered]@{ Enabled = $true; TargetPath = ''; AnchorPath = ''; OffsetX = 0; OffsetY = 6; GridEnabled = $true; GridColumns = 10; GridRowGap = 4; SideEnabled = $true; Spectator = $true }
+    $s = [ordered]@{ Enabled = $true; TargetPath = $DefTarget; AnchorPath = $DefAnchor; OffsetX = 10; OffsetY = 0; GridEnabled = $true; GridColumns = 10; GridRowGap = 4; SideEnabled = $true }
     if (Test-Path $ModSettingsFile) {
         try { $j = [IO.File]::ReadAllText($ModSettingsFile, [Text.Encoding]::UTF8) | ConvertFrom-Json; foreach ($p in $j.PSObject.Properties) { $s[$p.Name] = $p.Value } } catch { }
     }
+    # 경로가 비면 HUD 패치가 자원창·부대창을 못 찾아 HUD 가 원래대로 보였음: 빈 경로는 기본 경로로
+    if ([string]::IsNullOrWhiteSpace([string]$s.TargetPath)) { $s.TargetPath = $DefTarget }
+    if ([string]::IsNullOrWhiteSpace([string]$s.AnchorPath)) { $s.AnchorPath = $DefAnchor }
+    $s.Remove('Spectator')
     return $s
 }
 
@@ -452,10 +458,11 @@ function Install-Replay([scriptblock]$Progress) {
         if ($Progress) { & $Progress '게임 폴더에 복사하는 중...' }
         # 0.6.0 부터 Dow4Replays.dll -> Dow4Observer.dll 로 이름이 바뀜: 예전 파일이 같이 있으면 두 번 실행되므로 지움
         Get-ChildItem (Join-Path $GameExeDir 'BepInEx\plugins') -Recurse -Filter 'Dow4Replays.dll' -ErrorAction SilentlyContinue | Remove-Item -Force
+        $hadSpec = Test-SpectatorInstalled
         # 이미 HUD 패치를 깔았으면 BepInEx 설정(BepInEx.cfg)은 그대로 둠
         Copy-Item (Join-Path $ex '*') $GameExeDir -Recurse -Force
-        # 관전 슬롯(1대1 맵 관전석)은 따로 설치: 원하지 않으면 관전석 맵 파일(observer\maps, maps_solo)은 빼 둠
-        if (-not (Get-ModSettings).Spectator) { Remove-SpectatorFiles }
+        # 관전 슬롯(1대1 맵 관전석)은 [관전 슬롯 설치] 버튼으로만 설치: 이미 깔려 있던 게 아니면 관전석 맵 파일(observer\maps, maps_solo)은 빼 둠
+        if (-not $hadSpec) { Remove-SpectatorFiles }
         # 예전 런처가 로더를 일반판으로 덮어 interop 생성이 실패했던 PC: 실패한 흔적을 지워 다음 실행 때 다시 만들게 함
         $interop = Join-Path $GameExeDir 'BepInEx\interop'
         if ((Test-Path $interop) -and -not (Test-Path (Join-Path $interop 'UnityEngine.CoreModule.dll'))) { Remove-Item $interop -Recurse -Force -ErrorAction SilentlyContinue }
@@ -481,7 +488,6 @@ function Remove-SpectatorFiles {
     foreach ($d in $SpecDirs) { Remove-Item (Join-Path $obs $d) -Recurse -Force -ErrorAction SilentlyContinue }
     Remove-Item (Join-Path $obs 'spectator_maps_off') -Force -ErrorAction SilentlyContinue
 }
-function Set-SpectatorPref([bool]$on) { $s = Get-ModSettings; $s.Spectator = $on; Save-ModSettings $s }
 function Install-Spectator([scriptblock]$Progress) {
     if (Test-GameRunning) { throw '게임을 종료한 뒤 설치하세요.' }
     if (-not (Test-ReplayInstalled)) { throw '리플레이/관전 플러그인을 먼저 설치하세요.' }
@@ -1111,7 +1117,7 @@ $btnLog = New-Object Windows.Forms.Button; $btnLog.Location = '710,147'; $btnLog
 $btnSpecInstall = New-Object Windows.Forms.Button; $btnSpecInstall.Location = '550,189'; $btnSpecInstall.Size = '150,30'; $btnSpecInstall.Text = '관전 슬롯 설치'
 $btnSpecRemove = New-Object Windows.Forms.Button; $btnSpecRemove.Location = '710,189'; $btnSpecRemove.Size = '150,30'; $btnSpecRemove.Text = '관전 슬롯 제거'
 $tipSpec = New-Object Windows.Forms.ToolTip
-$specTip = "1대1 맵에 세 번째 자리 'Spectator'(관전석)를 붙이는 맵 파일입니다 (BepInEx\observer\maps, maps_solo).`r`n제거하면 맵이 원래대로 2자리가 되고, 리플레이 보기(F10)는 그대로 됩니다.`r`n같은 방의 모두가 같은 상태여야 합니다. 다르면 게임이 어긋날 수 있습니다."
+$specTip = "[모두 설치]에는 들어가지 않고 이 버튼으로만 설치합니다.`r`n1대1 맵에 세 번째 자리 'Spectator'(관전석)를 붙이는 맵 파일입니다 (BepInEx\observer\maps, maps_solo).`r`n제거하면 맵이 원래대로 2자리가 되고, 리플레이 보기(F10)는 그대로 됩니다.`r`n같은 방의 모두가 같은 상태여야 합니다. 다르면 게임이 어긋날 수 있습니다."
 $tipSpec.SetToolTip($btnSpecInstall, $specTip); $tipSpec.SetToolTip($btnSpecRemove, $specTip)
 $tabMod.Controls.AddRange(@($btnSpecInstall, $btnSpecRemove))
 $tabMod.Controls.AddRange(@($btnAllInstall, $btnModInstall, $btnReplayInstall, $btnGameDir, $btnModRemove, $btnReplayRemove, $lnkReplay, $lblGameDir, $txtGameDir, $btnGameDirApply, $btnLog))
@@ -1179,11 +1185,11 @@ function Read-ModForm {
 $ModButtons = @($btnAllInstall, $btnModInstall, $btnReplayInstall, $btnModRemove, $btnReplayRemove, $btnGameDir, $btnSpecInstall, $btnSpecRemove)
 $btnSpecInstall.Add_Click({
     if (-not (Ask-YesNo "관전 슬롯(1대1 맵의 관전석)을 설치할까요?`r`n같은 방의 모두가 관전 슬롯을 설치한 상태여야 합니다.")) { return }
-    Invoke-ModJob { $n = Install-Spectator $ShowProgress; Set-SpectatorPref $true; Show-Info "관전 슬롯을 설치했습니다. (맵 파일 $n 개)`r`n다음에 게임을 켤 때 적용됩니다." }
+    Invoke-ModJob { $n = Install-Spectator $ShowProgress; Show-Info "관전 슬롯을 설치했습니다. (맵 파일 $n 개)`r`n다음에 게임을 켤 때 적용됩니다." }
 })
 $btnSpecRemove.Add_Click({
     if (-not (Ask-YesNo "관전 슬롯을 제거할까요?`r`n1대1 맵이 원래대로 2자리가 되고, 리플레이 보기(F10)는 그대로 됩니다.")) { return }
-    Invoke-ModJob { Remove-Spectator; Set-SpectatorPref $false; Show-Info '관전 슬롯을 제거했습니다. 다음에 게임을 켤 때 적용됩니다.' }
+    Invoke-ModJob { Remove-Spectator; Show-Info '관전 슬롯을 제거했습니다. 다음에 게임을 켤 때 적용됩니다.' }
 })
 $ShowProgress = { param($t) $lblModState.Text = $t; [Windows.Forms.Application]::DoEvents() }
 function Invoke-ModJob([scriptblock]$job) {

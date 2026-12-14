@@ -1,11 +1,11 @@
 {
-    "version": "2026.12.14.10",
-    "notes": "미니맵 회전 고정 기능을 되돌렸습니다(미니맵이 다시 게임 기본대로 돎). (이전: 관전 슬롯 따로 설치/제거, 업데이트 내역 보기)",
+    "version": "2026.12.14.11",
+    "notes": "전체 재설치 뒤 HUD 가 원래대로 보이던 문제 수정. 관전 슬롯은 [모두 설치]에서 빠지고 [관전 슬롯 설치] 버튼으로만 설치.",
     "files": [
         {
             "url": "dist/DoW4Launcher.ps1",
             "dst": "DoW4Launcher.ps1",
-            "sha256": "b58c4dd75bfe02f7f3a5f319f24380e0afd53948022419c6188ec109c8206afb"
+            "sha256": "9eae81e92ace3a071f9a24537c0f475eb7457a6266e4b6305903346ee4fac473"
         },
         {
             "url": "dist/DoW4Launcher.bat",
@@ -20,7 +20,7 @@
         {
             "url": "dist/pack/BepInEx_pack/BepInEx/patchers/ResourceBarMover.dll",
             "dst": "mods\\BepInEx_pack\\BepInEx\\patchers\\ResourceBarMover.dll",
-            "sha256": "38ae8b0c52955b7aeb7f3d570d3024ea7addcd64003e826c4eb60a2e995841b3"
+            "sha256": "194b78f80c6db86431cd02a87fafac99d8e8bb3327ca70ae986ca9fc1ead5221"
         },
         {
             "url": "dist/pack/BepInEx_pack/BepInEx/config/DoW4_DefaultBindings.json",
@@ -45,7 +45,7 @@
         {
             "url": "dist/CHANGELOG.txt",
             "dst": "CHANGELOG.txt",
-            "sha256": "3032f72fdaa9df4af647d9506605ad7196106b7243e50647d1905030fc497bfd"
+            "sha256": "8dd3e4dc14edd854d0541ab8c3c59d217b8c605bd12d7fbfb995a16b83bd33a5"
         }
     ]
 }

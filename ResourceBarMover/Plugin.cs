@@ -23,6 +23,14 @@ namespace DoW4ResourceBarMover
         internal static ManualLogSource L;
         internal static ConfigEntry<bool> Enabled;
         internal static ConfigEntry<string> TargetPath, AnchorPath, ReparentPath;
+        internal const string DefTarget = "WindowContainer/InGameHud/InGameHud/ResourceBar/Container/Resources";
+        internal const string DefAnchor = "WindowContainer/InGameHud/InGameHud/UnitBar/UIArt_UnitBarFrameContainer";
+        // 경로가 비어 있으면 자원창·부대창을 못 찾아 HUD 가 전부 원래대로 보였음(런처 설정 파일이 비었을 때): 빈 경로는 기본 경로로 채움
+        internal static void FixPaths()
+        {
+            if (string.IsNullOrWhiteSpace(TargetPath.Value)) { TargetPath.Value = DefTarget; L?.LogInfo("TargetPath 가 비어 있어 기본 경로로 채움"); }
+            if (string.IsNullOrWhiteSpace(AnchorPath.Value)) { AnchorPath.Value = DefAnchor; L?.LogInfo("AnchorPath 가 비어 있어 기본 경로로 채움"); }
+        }
         internal static ConfigEntry<float> OffsetX, OffsetY;
         internal static ConfigEntry<bool> DumpOnStart;
         internal static ConfigEntry<bool> GridEnabled;
@@ -39,11 +47,12 @@ namespace DoW4ResourceBarMover
             L = Log;
             Cfg = Config;
             Enabled = Config.Bind("Move", "Enabled", true, "자원창 이동 사용");
-            TargetPath = Config.Bind("Move", "TargetPath", "", "옮길 UI 오브젝트 경로(GameObject.Find 형식)");
-            AnchorPath = Config.Bind("Move", "AnchorPath", "", "기준이 될 부대 HUD 오브젝트 경로. 자원창의 왼쪽 아래 모서리를 이 오브젝트의 왼쪽 위 모서리에 맞춤");
+            TargetPath = Config.Bind("Move", "TargetPath", DefTarget, "옮길 UI 오브젝트 경로(GameObject.Find 형식)");
+            AnchorPath = Config.Bind("Move", "AnchorPath", DefAnchor, "기준이 될 부대 HUD 오브젝트 경로. 자원창의 왼쪽 아래 모서리를 이 오브젝트의 왼쪽 위 모서리에 맞춤");
             ReparentPath = Config.Bind("Move", "ReparentPath", "WindowContainer/InGameHud/InGameHud", "자원창을 이 오브젝트 밑으로 옮김(원래 부모의 표시 영역에 잘려 안 보이는 것 방지). 비우면 옮기지 않음");
-            OffsetX = Config.Bind("Move", "OffsetX", 0f, "기준 위치에서 오른쪽(+)으로 밀 픽셀");
-            OffsetY = Config.Bind("Move", "OffsetY", 6f, "기준 위치에서 위(+)로 밀 픽셀");
+            OffsetX = Config.Bind("Move", "OffsetX", 10f, "기준 위치에서 오른쪽(+)으로 밀 픽셀");
+            OffsetY = Config.Bind("Move", "OffsetY", 0f, "기준 위치에서 위(+)로 밀 픽셀");
+            FixPaths();
             DumpOnStart = Config.Bind("Debug", "ClassDump", true, "시작할 때 관련 클래스 목록을 class_dump.txt 에 기록");
             GridEnabled = Config.Bind("Grid", "Enabled", true, "부대창 칸을 여러 줄로 배치");
             GridColumns = Config.Bind("Grid", "Columns", 10, "한 줄에 놓을 칸 수");
@@ -338,7 +347,7 @@ namespace DoW4ResourceBarMover
             {
                 var tm = File.GetLastWriteTimeUtc(Plugin.Cfg.ConfigFilePath);
                 if (_cfgTime == default) { _cfgTime = tm; return; }
-                if (tm != _cfgTime) { _cfgTime = tm; Plugin.Cfg.Reload(); _loggedMissing = false; Plugin.L.LogInfo($"설정 다시 읽음: Target={Plugin.TargetPath.Value} Anchor={Plugin.AnchorPath.Value} Offset=({Plugin.OffsetX.Value},{Plugin.OffsetY.Value})"); }
+                if (tm != _cfgTime) { _cfgTime = tm; Plugin.Cfg.Reload(); Plugin.FixPaths(); _loggedMissing = false; Plugin.L.LogInfo($"설정 다시 읽음: Target={Plugin.TargetPath.Value} Anchor={Plugin.AnchorPath.Value} Offset=({Plugin.OffsetX.Value},{Plugin.OffsetY.Value})"); }
             }
             catch { }
         }
