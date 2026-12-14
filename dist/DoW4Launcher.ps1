@@ -334,6 +334,11 @@ function Save-ModSettings($s) {
 $savedDir = Resolve-GameExeDir ([string](Get-ModSettings).GameDir)
 Set-GameDir $(if ($savedDir) { $savedDir } else { Find-GameExeDir })
 
+# interop 생성이 실패했던 흔적(UnityEngine.CoreModule 없음)이 있으면 지워 다음 실행 때 다시 만들게 함
+function Reset-FailedInterop {
+    $interop = Join-Path $GameExeDir 'BepInEx\interop'
+    if ((Test-Path $interop) -and -not (Test-Path (Join-Path $interop 'UnityEngine.CoreModule.dll'))) { Remove-Item $interop -Recurse -Force -ErrorAction SilentlyContinue }
+}
 function Install-Mod {
     if (Test-GameRunning) { throw '게임을 종료한 뒤 설치하세요.' }
     if (-not $GameExeDir -or -not (Test-Path (Join-Path $GameExeDir 'DawnOfWar4.exe'))) { throw "게임 폴더를 찾지 못했습니다. [게임 폴더 선택]으로 Dawn of War 4 설치 폴더를 지정하세요." }
@@ -344,6 +349,11 @@ function Install-Mod {
             if ((Test-Path (Join-Path $GameExeDir $n)) -and $n -ne 'BepInEx' -and $n -ne 'dotnet') { throw "게임 폴더에 같은 이름의 파일이 이미 있습니다: $n (직접 확인이 필요합니다)" }
         }
     }
+    # 이 패키지의 모드 로더에는 이 게임용으로 고친 LibCpp2IL / Il2CppInterop 가 들어 있음.
+    # 예전 런처가 일반판 LibCpp2IL 을 깔아 둔 PC(리플레이 플러그인이 안 뜸)면 로더를 이 패키지 것으로 다시 깜
+    $lib = Join-Path $GameExeDir 'BepInEx\core\LibCpp2IL.dll'
+    $stockLib = (Test-Path $lib) -and ((Get-FileHash $lib -Algorithm SHA256).Hash.ToLower() -eq 'dd3bd5417cac3fd203b906a90dbae6719136e61f43c2b4eed55f56242bb10a14')
+    if ($stockLib) { $hasLoader = $false }
     if ($hasLoader) {
         # 모드 로더가 이미 있으면(리플레이 플러그인이 깐 것) 로더 파일은 절대 덮어쓰지 않음.
         # 리플레이 플러그인은 이 게임용으로 고친 LibCpp2IL / Il2CppInterop 를 쓰는데, 일반판으로 덮으면
@@ -357,6 +367,7 @@ function Install-Mod {
         Copy-Item (Join-Path $ModPack '*') $GameExeDir -Recurse -Force
         Copy-Item (Join-Path $ModPack '.doorstop_version') $GameExeDir -Force
     }
+    Reset-FailedInterop
     Save-ModSettings (Get-ModSettings)
 }
 
@@ -384,8 +395,8 @@ function Remove-Mod {
 }
 
 # ---------------- 리플레이/관전 플러그인 (Dow4Observer, 제작: lunarmerlin.net) ----------------
-# 플러그인 파일은 이 패키지에 넣지 않고, 설치할 때 제작자의 공식 사이트에서 최신판을 받아 설치합니다.
-# 인터넷이 안 되는 PC용: mods\replay 폴더에 Dow4Observer-*.zip 을 넣어 두면 그 파일로 설치합니다.
+# 메인 PC 와 같은 버전(0.5.1)을 mods\replay\Dow4Observer-<버전>.zip 으로 패키지에 넣어 둠 (관전은 서로 버전이 같아야 함).
+# 그 zip 이 없을 때만 제작자의 공식 사이트에서 최신판을 받아 설치합니다.
 $ReplayUrl = 'https://lunarmerlin.net/dow4/Dow4Observer-latest.zip'
 $ReplayPage = 'https://lunarmerlin.net/dow4/'
 $ReplayLocalDir = Join-Path $PSScriptRoot 'mods\replay'
@@ -407,22 +418,27 @@ function Get-ReplayVersion {
     return $f.VersionInfo.ProductVersion
 }
 
-# 설치용 zip 준비: 공식 사이트에서 받기 -> 실패하면 mods\replay 안의 zip
+# 설치용 zip 준비: 런처의 mods\replay 안 zip(메인 PC 와 같은 버전, 패키지에 포함) -> 없으면 공식 사이트 최신판
 function Get-ReplayZip([scriptblock]$Progress) {
+    $local = Get-ChildItem $ReplayLocalDir -Filter 'Dow4Observer*.zip' -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1
+    if ($local) { return @{ Path = $local.FullName; Temp = $false; From = $local.FullName } }
     $tmp = Join-Path $env:TEMP ('DoW4Replay_' + [guid]::NewGuid().ToString('N') + '.zip')
-    $err = $null
     try {
         if ($Progress) { & $Progress '리플레이 플러그인을 공식 사이트에서 받는 중... (약 50MB)' }
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         $wc = New-Object Net.WebClient; $wc.Headers['User-Agent'] = 'DoW4Launcher'
         $wc.DownloadFile($ReplayUrl + '?t=' + [DateTime]::UtcNow.Ticks, $tmp)
         return @{ Path = $tmp; Temp = $true; From = $ReplayUrl }
-    } catch { $err = $_.Exception.Message; Remove-Item $tmp -Force -ErrorAction SilentlyContinue }
-    $local = Get-ChildItem $ReplayLocalDir -Filter 'Dow4Observer*.zip' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if ($local) { return @{ Path = $local.FullName; Temp = $false; From = $local.FullName } }
-    throw "리플레이 플러그인을 받지 못했습니다: $err`r`n인터넷 연결을 확인하거나, $ReplayPage 에서 zip 을 받아 런처의 mods\replay 폴더에 넣은 뒤 다시 누르세요."
+    } catch {
+        Remove-Item $tmp -Force -ErrorAction SilentlyContinue
+        throw "리플레이 플러그인을 받지 못했습니다: $($_.Exception.Message)`r`n인터넷 연결을 확인하거나, $ReplayPage 에서 zip 을 받아 런처의 mods\replay 폴더에 넣은 뒤 다시 누르세요."
+    }
 }
-
+function Get-BundledReplayVersion {
+    $local = Get-ChildItem $ReplayLocalDir -Filter 'Dow4Observer*.zip' -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1
+    if ($local -and $local.BaseName -match '(\d+(\.\d+)+)') { return $Matches[1] }
+    return $null
+}
 function Install-Replay([scriptblock]$Progress) {
     if (Test-GameRunning) { throw '게임을 종료한 뒤 설치하세요.' }
     if (-not $GameExeDir -or -not (Test-Path (Join-Path $GameExeDir 'DawnOfWar4.exe'))) { throw "게임 폴더를 찾지 못했습니다. [게임 폴더 선택]으로 Dawn of War 4 설치 폴더를 지정하세요." }
@@ -621,6 +637,147 @@ $btnUpdate = New-Object Windows.Forms.Button
 $btnUpdate.Location = '260,180'; $btnUpdate.Size = '180,50'; $btnUpdate.Text = '런처 업데이트 확인'
 $lblVer = New-Object Windows.Forms.Label; $lblVer.Location = '460,197'; $lblVer.Size = '400,20'; $lblVer.Text = "런처 버전: $(Get-LocalVersion)"
 $tabPlay.Controls.AddRange(@($btnUpdate, $lblVer))
+$btnReport = New-Object Windows.Forms.Button
+$btnReport.Location = '20,320'; $btnReport.Size = '220,40'; $btnReport.Text = '에러 리포트 보내기'
+$lblReport = New-Object Windows.Forms.Label; $lblReport.Location = '250,322'; $lblReport.Size = '610,60'
+$lblReport.Text = '게임 로그·설치 상태를 RTS-Arena 서버로 보냅니다. (보내지 못하면 바탕화면에 zip 으로 저장)'
+$tabPlay.Controls.AddRange(@($btnReport, $lblReport))
+function New-ErrorReport {
+    $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    $tmp = Join-Path $env:TEMP ('DoW4Report_' + $stamp); New-Item -ItemType Directory -Force $tmp | Out-Null
+    $info = New-Object Collections.Generic.List[string]
+    $info.Add("시간: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz')")
+    $info.Add("런처 버전: $(Get-LocalVersion)")
+    $info.Add("Windows: $([Environment]::OSVersion.VersionString) / PowerShell $($PSVersionTable.PSVersion)")
+    $info.Add("게임 폴더: $GameExeDir")
+    if ($GameExeDir) {
+        $info.Add("HUD 패치 설치: $(Test-ModInstalled) / 리플레이 플러그인: $(Get-ReplayVersion)")
+        $be = Join-Path $GameExeDir 'BepInEx'
+        foreach ($f in 'LogOutput.log', 'ErrorLog.log', 'config\BepInEx.cfg', 'config\seo.dow4.resourcebarmover.cfg', 'observer\version.txt', 'observer\game_version.txt', 'observer\notes.txt') {
+            $p = Join-Path $be $f
+            if (Test-Path $p) { Copy-Item $p (Join-Path $tmp ($f -replace '\\', '_')) -Force -ErrorAction SilentlyContinue }
+        }
+        foreach ($d in 'core', 'plugins', 'patchers', 'interop') {
+            $files = @(Get-ChildItem (Join-Path $be $d) -File -Recurse -ErrorAction SilentlyContinue)
+            $info.Add("[$d] $($files.Count)개")
+            if ($d -ne 'interop') { foreach ($x in $files) { $info.Add("  $($x.Name)  $($x.Length)  $((Get-FileHash $x.FullName -Algorithm SHA256).Hash.Substring(0, 12))") } }
+        }
+    }
+    if (Test-Path $ModSettingsFile) { Copy-Item $ModSettingsFile $tmp -Force }
+    [IO.File]::WriteAllLines((Join-Path $tmp '설치정보.txt'), $info, (New-Object Text.UTF8Encoding($true)))
+    $zip = Join-Path ([Environment]::GetFolderPath('Desktop')) "DoW4_에러리포트_$stamp.zip"
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::CreateFromDirectory($tmp, $zip)
+    Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    return $zip
+}
+$ReportUrl = 'https://akansas.synology.me/api/reports'
+function Read-TextTail([string]$path, [int]$max = 400000) {
+    if (-not (Test-Path $path)) { return $null }
+    try {
+        $fs = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
+        try {
+            $len = $fs.Length; $skip = [Math]::Max(0, $len - $max); [void]$fs.Seek($skip, 'Begin')
+            $buf = New-Object byte[] ($len - $skip); [void]$fs.Read($buf, 0, $buf.Length)
+        } finally { $fs.Close() }
+        $t = [Text.Encoding]::UTF8.GetString($buf)
+        if ($skip -gt 0) { $t = "(앞부분 $skip 바이트 생략)`n" + $t }
+        return $t
+    } catch { return "(읽지 못함: $_)" }
+}
+function Send-ErrorReport([string]$Description) {
+    # RTS-Arena 서버의 에러리포트 받기(POST /api/reports, JSON)로 보낸다. 서버는 토큰 없이 받고 IP 당 시간 한도로 보호한다.
+    $zip = New-ErrorReport
+    $infoText = ''
+    try {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $za = [IO.Compression.ZipFile]::OpenRead($zip)
+        try {
+            $e = $za.Entries | Where-Object { $_.Name -eq '설치정보.txt' } | Select-Object -First 1
+            if ($e) { $r = New-Object IO.StreamReader($e.Open(), [Text.Encoding]::UTF8); $infoText = $r.ReadToEnd(); $r.Close() }
+        } finally { $za.Dispose() }
+    } catch { }
+    $sections = New-Object Collections.Generic.List[object]
+    $sections.Add([ordered]@{ name = '설치 정보'; text = $infoText })
+    if ($GameExeDir) {
+        $be = Join-Path $GameExeDir 'BepInEx'
+        foreach ($f in 'LogOutput.log', 'ErrorLog.log', 'config\BepInEx.cfg') {
+            $t = Read-TextTail (Join-Path $be $f)
+            if ($null -ne $t) { $sections.Add([ordered]@{ name = $f; text = $t }) }
+        }
+    }
+    $bytes = [IO.File]::ReadAllBytes($zip)
+    $atts = @()
+    if ($bytes.Length -le 2MB) {
+        $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+        $atts = @([ordered]@{ name = [IO.Path]::GetFileName($zip); size = $bytes.Length; sha256 = $sha; data = [Convert]::ToBase64String($bytes) })
+    }
+    $gameVer = ''
+    if ($GameExeDir) { $gv = Join-Path $GameExeDir 'BepInEx\observer\game_version.txt'; if (Test-Path $gv) { $gameVer = "$(Get-Content $gv -Raw -ErrorAction SilentlyContinue)".Trim() } }
+    $title = if ($Description -and $Description.Trim()) { ($Description.Trim() -split "`r?`n")[0] } else { 'DoW4 런처 에러 리포트' }
+    if ($title.Length -gt 80) { $title = $title.Substring(0, 80) }
+    $report = [ordered]@{
+        app = 'DoW4Launcher'; app_version = "$(Get-LocalVersion)"; created = (Get-Date -Format 'yyyy-MM-ddTHH:mm:sszzz')
+        frozen = 'ps1'; game = 'DawnOfWar4'; engine_version = $gameVer; kind = 'manual'
+        os = "$([Environment]::OSVersion.VersionString) / PowerShell $($PSVersionTable.PSVersion)"
+        description = "$Description"
+        error = [ordered]@{ title = $title; message = "HUD 패치 설치: $(Test-ModInstalled) / 리플레이: $(Get-ReplayVersion)" }
+        sections = $sections.ToArray(); attachments = $atts
+    }
+    $json = $report | ConvertTo-Json -Depth 6 -Compress
+    $body = [Text.Encoding]::UTF8.GetBytes($json)
+    if ($body.Length -gt 3.8MB) {
+        $report.attachments = @(); $json = $report | ConvertTo-Json -Depth 6 -Compress; $body = [Text.Encoding]::UTF8.GetBytes($json)
+    }
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $req = [Net.HttpWebRequest]::Create($ReportUrl)
+    $req.Method = 'POST'; $req.ContentType = 'application/json; charset=utf-8'; $req.UserAgent = 'DoW4Launcher'
+    $req.Timeout = 30000; $req.ContentLength = $body.Length
+    $st = $req.GetRequestStream(); $st.Write($body, 0, $body.Length); $st.Close()
+    try { $resp = $req.GetResponse() } catch [Net.WebException] {
+        $resp = $_.Exception.Response
+        if (-not $resp) { throw "서버에 연결하지 못했습니다: $($_.Exception.Message)" }
+    }
+    $sr = New-Object IO.StreamReader($resp.GetResponseStream(), [Text.Encoding]::UTF8); $txt = $sr.ReadToEnd(); $sr.Close(); $resp.Close()
+    $res = $null; try { $res = $txt | ConvertFrom-Json } catch { }
+    if (-not $res -or -not $res.ok) {
+        $msg = if ($res -and $res.message) { $res.message } else { $txt }
+        throw "서버가 리포트를 받지 않았습니다: $msg"
+    }
+    $share = if ($res.share) { 'https://akansas.synology.me' + $res.share } else { '' }
+    return [pscustomobject]@{ Id = $res.id; Share = $share; Zip = $zip }
+}
+function Read-ReportDescription {
+    $d = New-Object Windows.Forms.Form
+    $d.Text = '에러 리포트 보내기'; $d.Size = '560,340'; $d.StartPosition = 'CenterParent'; $d.FormBorderStyle = 'FixedDialog'; $d.MaximizeBox = $false; $d.MinimizeBox = $false
+    $l = New-Object Windows.Forms.Label; $l.Location = '12,12'; $l.Size = '520,40'
+    $l.Text = "어떤 문제가 있었는지 적어 주세요 (예: F10 눌러도 리플레이 창이 안 열림).`r`n게임 로그·설치 상태가 함께 RTS-Arena 서버로 전송됩니다."
+    $t = New-Object Windows.Forms.TextBox; $t.Location = '12,58'; $t.Size = '520,180'; $t.Multiline = $true; $t.ScrollBars = 'Vertical'; $t.AcceptsReturn = $true
+    $ok = New-Object Windows.Forms.Button; $ok.Text = '보내기'; $ok.Location = '340,250'; $ok.Size = '90,32'; $ok.DialogResult = 'OK'
+    $no = New-Object Windows.Forms.Button; $no.Text = '취소'; $no.Location = '440,250'; $no.Size = '90,32'; $no.DialogResult = 'Cancel'
+    $d.Controls.AddRange(@($l, $t, $ok, $no)); $d.CancelButton = $no
+    if ($d.ShowDialog($form) -ne 'OK') { return $null }
+    return $t.Text
+}
+$btnReport.Add_Click({
+    $desc = Read-ReportDescription
+    if ($null -eq $desc) { return }
+    $form.Cursor = 'WaitCursor'; $lblReport.Text = '보내는 중...'; $form.Refresh()
+    try {
+        $r = Send-ErrorReport $desc
+        if ($r.Share) { try { [Windows.Forms.Clipboard]::SetText($r.Share) } catch { } }
+        $lblReport.Text = "보냈습니다. 리포트 번호: $($r.Id)`r`n(바탕화면에도 저장: $([IO.Path]::GetFileName($r.Zip)))"
+        Show-Info ("에러 리포트를 보냈습니다.`r`n`r`n리포트 번호: $($r.Id)" + $(if ($r.Share) { "`r`n분석 링크(클립보드에 복사됨, 3일간 열림):`r`n$($r.Share)" } else { '' }))
+    } catch {
+        $err = "$_"
+        $z = @(Get-ChildItem ([Environment]::GetFolderPath('Desktop')) -Filter 'DoW4_에러리포트_*.zip' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1)
+        if (-not $z) { try { $z = @(Get-Item (New-ErrorReport)) } catch { } }
+        $zp = if ($z) { $z[0].FullName } else { $null }
+        $lblReport.Text = '보내지 못했습니다. 바탕화면의 zip 을 직접 전달해 주세요.'
+        Show-Info ("에러 리포트를 보내지 못했습니다.`r`n$err" + $(if ($zp) { "`r`n`r`n대신 바탕화면에 저장했습니다:`r`n$zp" } else { '' }))
+        if ($zp) { Start-Process explorer.exe "/select,`"$zp`"" }
+    } finally { $form.Cursor = 'Default' }
+})
 $btnUpdate.Add_Click({
     $form.Cursor = 'WaitCursor'
     try { Invoke-UpdateCheck -Manual } finally { $form.Cursor = 'Default'; $lblVer.Text = "런처 버전: $(Get-LocalVersion)" }
@@ -950,11 +1107,11 @@ function Invoke-ModJob([scriptblock]$job) {
     finally { foreach ($b in $ModButtons) { $b.Enabled = $true }; $form.Cursor = 'Default'; Update-ModState }
 }
 $btnAllInstall.Add_Click({
-    if (-not (Ask-YesNo "게임 폴더에 리플레이/관전 플러그인(공식 사이트에서 최신판을 받음)과 HUD 패치를 설치할까요?`r`n멀티플레이 파일 검사에 걸리지 않는다고 보장할 수 없습니다.")) { return }
+    if (-not (Ask-YesNo "게임 폴더에 모드 로더, HUD 패치, 리플레이/관전 플러그인을 설치할까요?`r`n멀티플레이 파일 검사에 걸리지 않는다고 보장할 수 없습니다.")) { return }
     Invoke-ModJob {
-        $rv = Install-Replay $ShowProgress
-        & $ShowProgress 'HUD 패치 설치 중...'
+        & $ShowProgress '모드 로더 + HUD 패치 설치 중...'
         Save-ModSettings (Read-ModForm); Install-Mod
+        $rv = Install-Replay $ShowProgress
         Show-Info "설치했습니다.`r`n리플레이/관전 플러그인 $rv + HUD 패치`r`n`r`n게임을 실행하면 적용됩니다. 처음 한 번은 모드 로더 준비로 1~5분 더 걸릴 수 있습니다."
     }
 })
@@ -963,7 +1120,8 @@ $btnModInstall.Add_Click({
     Invoke-ModJob { Save-ModSettings (Read-ModForm); Install-Mod; Show-Info '설치했습니다. 게임을 실행하면 적용됩니다.' }
 })
 $btnReplayInstall.Add_Click({
-    if (-not (Ask-YesNo "리플레이/관전 플러그인을 공식 사이트($ReplayPage)에서 최신판으로 받아 설치할까요?")) { return }
+    $src = if (Get-BundledReplayVersion) { "패키지에 든 $(Get-BundledReplayVersion) 버전으로" } else { "공식 사이트($ReplayPage)에서 최신판을 받아" }
+    if (-not (Ask-YesNo "리플레이/관전 플러그인을 $src 설치할까요?")) { return }
     Invoke-ModJob { $rv = Install-Replay $ShowProgress; Show-Info "리플레이/관전 플러그인 $rv 을(를) 설치했습니다." }
 })
 $btnModRemove.Add_Click({

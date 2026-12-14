@@ -1,11 +1,11 @@
 {
-    "version": "2026.12.14.3",
-    "notes": "F10 리플레이 창이 안 열리던 문제 수정(모드 로더를 덮어쓰지 않음), 부대 지정 시 부대창 깨짐 수정, 런처 자동 업데이트·업데이트 확인 버튼, 게임 폴더 경로 붙여넣기, 로그 위치 버튼",
+    "version": "2026.12.14.4",
+    "notes": "리플레이/관전 플러그인 0.5.1 을 런처에 포함(인터넷 없이 설치, 메인 PC 와 같은 버전), 이 게임용으로 고친 모드 로더 파일 포함(다른 PC 에서 F10 안 열리던 문제), 게임 실행 탭에 [에러 리포트 보내기] 추가. 업데이트 뒤 모드 설치 탭에서 [모두 설치 / 업데이트] 를 한 번 눌러 주세요.",
     "files": [
         {
             "url": "dist/DoW4Launcher.ps1",
             "dst": "DoW4Launcher.ps1",
-            "sha256": "922da16dad78d36ddf5e7beb4b2ae0e82e66d42afc9db7781c37e110fff67cf8"
+            "sha256": "6f4a460b5c80519b1444035fc32964da1ab7350e1778874a840dae10615079ae"
         },
         {
             "url": "dist/DoW4Launcher.bat",
@@ -26,6 +26,21 @@
             "url": "dist/pack/BepInEx_pack/BepInEx/config/DoW4_DefaultBindings.json",
             "dst": "mods\\BepInEx_pack\\BepInEx\\config\\DoW4_DefaultBindings.json",
             "sha256": "e28c099d941d02dd8946bb3fc2cf59f83f4e360cc2ec81099677e471584a52e5"
+        },
+        {
+            "url": "dist/pack/BepInEx_pack/BepInEx/core/LibCpp2IL.dll",
+            "dst": "mods\\BepInEx_pack\\BepInEx\\core\\LibCpp2IL.dll",
+            "sha256": "cf705a3f24544f4e182b6eb92b8ccc3b579ef4fcdb134c793bde7ef69cf135e8"
+        },
+        {
+            "url": "dist/pack/BepInEx_pack/BepInEx/core/Il2CppInterop.Runtime.dll",
+            "dst": "mods\\BepInEx_pack\\BepInEx\\core\\Il2CppInterop.Runtime.dll",
+            "sha256": "a01b17ac41a43c2a78a3b7a6dadaac1adebcc91d55a2c5a71a469132ce2ab968"
+        },
+        {
+            "url": "dist/pack/replay/Dow4Observer-0.5.1.zip",
+            "dst": "mods\\replay\\Dow4Observer-0.5.1.zip",
+            "sha256": "2789afd5dfb01704f2f76c99559f79c8e093500dd9c53c5a18623b0a8913655c"
         }
     ]
 }
