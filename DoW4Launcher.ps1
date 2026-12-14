@@ -642,6 +642,31 @@ $btnReport.Location = '20,320'; $btnReport.Size = '220,40'; $btnReport.Text = '�
 $lblReport = New-Object Windows.Forms.Label; $lblReport.Location = '250,322'; $lblReport.Size = '610,60'
 $lblReport.Text = '게임 로그·설치 상태를 RTS-Arena 서버로 보냅니다. (보내지 못하면 바탕화면에 zip 으로 저장)'
 $tabPlay.Controls.AddRange(@($btnReport, $lblReport))
+$btnLogView = New-Object Windows.Forms.Button
+$btnLogView.Location = '20,395'; $btnLogView.Size = '220,40'; $btnLogView.Text = '업데이트 내역 보기'
+$tabPlay.Controls.Add($btnLogView)
+function Show-Changelog {
+    # GitHub 의 최신 내역을 먼저 읽고, 안 되면 런처 폴더의 CHANGELOG.txt
+    $text = $null
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $wc = New-Object Net.WebClient; $wc.Encoding = [Text.Encoding]::UTF8; $wc.Headers['User-Agent'] = 'DoW4Launcher'
+        $text = $wc.DownloadString($UpdateBase + 'dist/CHANGELOG.txt?t=' + [DateTime]::UtcNow.Ticks).TrimStart([char]0xFEFF)
+    } catch { }
+    if (-not $text) {
+        $f = Join-Path $PSScriptRoot 'CHANGELOG.txt'
+        $text = if (Test-Path $f) { [IO.File]::ReadAllText($f, [Text.Encoding]::UTF8) } else { '업데이트 내역을 불러오지 못했습니다. (인터넷 연결을 확인하세요)' }
+    }
+    $d = New-Object Windows.Forms.Form
+    $d.Text = "업데이트 내역 (현재 런처 버전: $(Get-LocalVersion))"; $d.Size = '720,560'; $d.StartPosition = 'CenterParent'; $d.MinimizeBox = $false
+    $t = New-Object Windows.Forms.TextBox; $t.Multiline = $true; $t.ReadOnly = $true; $t.ScrollBars = 'Vertical'; $t.Dock = 'Fill'
+    $t.BackColor = [Drawing.SystemColors]::Window; $t.Font = New-Object Drawing.Font('맑은 고딕', 10)
+    $t.Text = ($text -replace "`r?`n", "`r`n")
+    $d.Controls.Add($t)
+    $d.Add_Shown({ $t.SelectionStart = 0; $t.SelectionLength = 0 })
+    [void]$d.ShowDialog($form)
+}
+$btnLogView.Add_Click({ $form.Cursor = 'WaitCursor'; try { Show-Changelog } finally { $form.Cursor = 'Default' } })
 function New-ErrorReport {
     $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
     $tmp = Join-Path $env:TEMP ('DoW4Report_' + $stamp); New-Item -ItemType Directory -Force $tmp | Out-Null

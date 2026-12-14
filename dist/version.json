@@ -1,11 +1,11 @@
 {
-    "version": "2026.12.14.7",
-    "notes": "Alt+휠버튼으로 시점을 돌려도 미니맵은 돌지 않고 고정. (이전: 관전 슬롯 켜기/끄기, 부대창 최대 2줄 + 마우스 휠, 리플레이 0.5.1 포함, 에러 리포트 보내기)",
+    "version": "2026.12.14.8",
+    "notes": "'게임 실행' 탭에 [업데이트 내역 보기] 버튼 추가. (이전: 미니맵 회전 고정, 관전 슬롯 켜기/끄기, 부대창 최대 2줄 + 마우스 휠)",
     "files": [
         {
             "url": "dist/DoW4Launcher.ps1",
             "dst": "DoW4Launcher.ps1",
-            "sha256": "d5550fc70bb09c6cdc5f95611bca3f79a905458da8552478c22a52d22b40453c"
+            "sha256": "7087527cfa5d4ca885c1493f55048bcae64b05d9b29af26e7f7f461dc3a588fc"
         },
         {
             "url": "dist/DoW4Launcher.bat",
@@ -41,6 +41,11 @@
             "url": "dist/pack/replay/Dow4Observer-0.5.1.zip",
             "dst": "mods\\replay\\Dow4Observer-0.5.1.zip",
             "sha256": "2789afd5dfb01704f2f76c99559f79c8e093500dd9c53c5a18623b0a8913655c"
+        },
+        {
+            "url": "dist/CHANGELOG.txt",
+            "dst": "CHANGELOG.txt",
+            "sha256": "7a061dd91baf9183ab3832c18954bab07be7502b5b0f1cb548ba73c500d76e33"
         }
     ]
 }
