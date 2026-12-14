@@ -1,6 +1,6 @@
 {
-    "version": "2026.12.14.12",
-    "notes": "부대창이 2줄을 넘을 때 마우스 휠로 넘겨지지 않던 문제 수정.",
+    "version": "2026.12.14.13",
+    "notes": "부대창 휠 스크롤 다시 수정, 부대창 위에서는 카메라 확대/축소가 되지 않음.",
     "files": [
         {
             "url": "dist/DoW4Launcher.ps1",
@@ -20,7 +20,7 @@
         {
             "url": "dist/pack/BepInEx_pack/BepInEx/patchers/ResourceBarMover.dll",
             "dst": "mods\\BepInEx_pack\\BepInEx\\patchers\\ResourceBarMover.dll",
-            "sha256": "a28906ece63940c7f0ea8057fe41cdcf54d405379354891f7056a2927cea8ccc"
+            "sha256": "6c56f33d0d697690672e9b259951cc4ed86b4da75784e2ffd908db546739545b"
         },
         {
             "url": "dist/pack/BepInEx_pack/BepInEx/config/DoW4_DefaultBindings.json",
@@ -45,7 +45,7 @@
         {
             "url": "dist/CHANGELOG.txt",
             "dst": "CHANGELOG.txt",
-            "sha256": "e16a5869df64e039232c317c92de73acce9b15475741138cea0d44080f83658a"
+            "sha256": "37a1e7f93434f95da45ef053fa0786d5255179ae53c5970fe22a13e33065c064"
         }
     ]
 }

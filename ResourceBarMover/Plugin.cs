@@ -170,6 +170,7 @@ namespace DoW4ResourceBarMover
                 Safe("부대창", () => Grid.Tick(_frame));
                 Safe("정보창", () => SidePanel.Tick(_frame));
                 if (Plugin.Enabled.Value) Safe("자원창", () => Mover.Tick(_frame));
+                Safe("부대창휠", () => Wheel.Watchdog(_frame));
                 Safe("리플레이HUD", () => ReplayHudSync.Tick(_frame));
                 Safe("건설키", () => BuildKeys.Tick(_frame));
                 Safe("메뉴접기", () => BuildMenuAuto.Tick(_frame));
@@ -409,61 +410,140 @@ namespace DoW4ResourceBarMover
     }
 
     // 부대창 칸을 N열 여러 줄로 배치 (카드 크기 유지, 부대창 테두리는 위로 늘림)
-    // 마우스 휠 읽기: 게임은 Unity 새 Input System 을 쓰므로 Mouse.current.scroll / position 을 직접 읽음.
-    // (2026.12.14.5 의 윈도우 마우스 훅은 게임에서 휠 값이 들어오지 않아 스크롤이 안 됐음)
+    // 마우스 휠 읽기: 게임은 Unity 새 Input System 을 씀. 일부 메서드는 빌드에서 빠져 있어(ReadValueAsObject 없음) 여러 방법을 차례로 시도:
+    //  1) 게임의 UI/ScrollWheel 입력 동작 값  2) Mouse.current.scroll 컨트롤 값  3) 예전 Input.mouseScrollDelta
+    // 부대창 위에서는 카메라 확대/축소(Camera/Zoom)를 잠시 꺼서 휠이 부대창 스크롤에만 쓰이게 함
     static unsafe class Wheel
     {
-        static IntPtr _mGetCurrent, _mScroll, _mPos, _mRead, _mouseCls; static bool _tried, _ok, _loggedRead; static int _miss;
+        [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
+        [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr h, ref POINT p);
+        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
         [StructLayout(LayoutKind.Sequential)] struct V2 { public float x, y; }
+        static IntPtr[] _assets = new IntPtr[0]; static int _assetFrame = -1000;
+        static readonly List<IntPtr> _uiScroll = new(), _zoom = new(), _zoomOff = new();
+        static IntPtr _mGetCurrent, _mScroll, _mPos; static bool _init;
+        static string _how = "", _posHow = ""; static bool _loggedRead, _loggedFail, _legacyBad; static int _miss, _blockFrame;
         static readonly Dictionary<IntPtr, IntPtr> _readByCls = new();
-        static bool Init()
+
+        static void Init(int frame)
         {
-            if (_tried) return _ok;
-            _tried = true;
-            _mouseCls = Il2Cpp.Class("UnityEngine.InputSystem", "Mouse");
-            var pointer = Il2Cpp.Class("UnityEngine.InputSystem", "Pointer");
-            var ctl = Il2Cpp.Class("UnityEngine.InputSystem", "InputControl");
-            _mGetCurrent = _mouseCls == IntPtr.Zero ? IntPtr.Zero : Il2Cpp.Method(_mouseCls, "get_current", 0);
-            _mScroll = _mouseCls == IntPtr.Zero ? IntPtr.Zero : Il2Cpp.Method(_mouseCls, "get_scroll", 0);
-            _mPos = pointer == IntPtr.Zero ? IntPtr.Zero : Il2Cpp.Method(pointer, "get_position", 0);
-            _mRead = ctl == IntPtr.Zero ? IntPtr.Zero : Il2Cpp.Method(ctl, "ReadValueAsObject", 0);
-            _ok = _mGetCurrent != IntPtr.Zero && _mScroll != IntPtr.Zero && _mPos != IntPtr.Zero && _mRead != IntPtr.Zero;
-            Plugin.L.LogInfo(_ok ? "부대창 휠 스크롤 준비 (Input System)" : $"부대창 휠: Input System 을 못 찾음 mouse={_mouseCls != IntPtr.Zero} cur={_mGetCurrent != IntPtr.Zero} scroll={_mScroll != IntPtr.Zero} pos={_mPos != IntPtr.Zero} read={_mRead != IntPtr.Zero}");
-            return _ok;
+            if (!_init)
+            {
+                _init = true;
+                var mouse = Il2Cpp.Class("UnityEngine.InputSystem", "Mouse");
+                var pointer = Il2Cpp.Class("UnityEngine.InputSystem", "Pointer");
+                _mGetCurrent = mouse == IntPtr.Zero ? IntPtr.Zero : Il2Cpp.Method(mouse, "get_current", 0);
+                _mScroll = mouse == IntPtr.Zero ? IntPtr.Zero : Il2Cpp.Method(mouse, "get_scroll", 0);
+                _mPos = pointer == IntPtr.Zero ? IntPtr.Zero : Il2Cpp.Method(pointer, "get_position", 0);
+            }
+            bool dead = _assets.Length == 0; foreach (var a in _assets) if (!U.Alive(a)) { dead = true; break; }
+            if (dead && frame - _assetFrame > 300)
+            {
+                _assetFrame = frame;
+                var arr = U.FindAllAssets("UnityEngine.InputSystem", "InputActionAsset");
+                int n = Il2Cpp.ArrayLength(arr);
+                _assets = new IntPtr[n];
+                for (int i = 0; i < n; i++) _assets[i] = Il2Cpp.ArrayGet(arr, i);
+                _uiScroll.Clear(); _zoom.Clear();
+                foreach (var a in _assets)
+                {
+                    if (!U.Alive(a)) continue;
+                    var ui = U.FindAction(a, "UI/ScrollWheel"); if (ui != IntPtr.Zero) _uiScroll.Add(ui);
+                    var z = U.FindAction(a, "Camera/Zoom"); if (z != IntPtr.Zero) _zoom.Add(z);
+                }
+                Plugin.L.LogInfo($"부대창 휠: 입력 에셋 {n}개, UI/ScrollWheel {_uiScroll.Count}개, Camera/Zoom {_zoom.Count}개");
+            }
         }
-        static bool ReadV2(IntPtr getter, out V2 v)
+        // obj 의 실제 클래스(부모 포함)에서 인자 없는 값 읽기 메서드를 찾아 부름 (빌드에서 빠진 메서드는 건너뜀)
+        static IntPtr ReadBoxed(IntPtr obj)
+        {
+            if (obj == IntPtr.Zero) return IntPtr.Zero;
+            var k = Il2Cpp.il2cpp_object_get_class(obj);
+            if (!_readByCls.TryGetValue(k, out var m))
+            {
+                m = IntPtr.Zero;
+                foreach (var name in new[] { "ReadValueAsObject", "ReadValue", "get_value" })
+                {
+                    var c = Il2Cpp.Method(k, name, 0);
+                    if (c != IntPtr.Zero && *(IntPtr*)c != IntPtr.Zero) { m = c; break; }
+                }
+                _readByCls[k] = m;
+            }
+            return m == IntPtr.Zero ? IntPtr.Zero : Il2Cpp.Invoke(m, obj);
+        }
+        static bool ToV2(IntPtr boxed, out V2 v)
         {
             v = default;
-            var mouse = Il2Cpp.Invoke(_mGetCurrent, IntPtr.Zero);
-            if (mouse == IntPtr.Zero) return false;
-            var c = Il2Cpp.Invoke(getter, mouse);
-            if (c == IntPtr.Zero) return false;
-            // ReadValueAsObject 는 가상 메서드: 실제 컨트롤 클래스(Vector2Control → InputControl<Vector2>)에서 찾아 부름
-            var k = Il2Cpp.il2cpp_object_get_class(c);
-            if (!_readByCls.TryGetValue(k, out var rm)) { rm = Il2Cpp.Method(k, "ReadValueAsObject", 0); if (rm == IntPtr.Zero) rm = _mRead; _readByCls[k] = rm; }
-            var boxed = Il2Cpp.Invoke(rm, c);
             if (boxed == IntPtr.Zero) return false;
-            v = *(V2*)Il2Cpp.il2cpp_object_unbox(boxed);
-            return true;
+            var name = Marshal.PtrToStringUTF8(Il2Cpp.il2cpp_class_get_name(Il2Cpp.il2cpp_object_get_class(boxed)));
+            var p = Il2Cpp.il2cpp_object_unbox(boxed);
+            if (name == "Vector2") { v = *(V2*)p; return true; }
+            if (name == "Single") { v.y = *(float*)p; return true; }
+            return false;
         }
+        static IntPtr Mouse() => _mGetCurrent == IntPtr.Zero ? IntPtr.Zero : Il2Cpp.Invoke(_mGetCurrent, IntPtr.Zero);
+
         // 이번 프레임의 휠 값 (+ 위로, - 아래로, 0 없음)
-        public static float Read()
+        public static float Read(int frame)
         {
-            if (!Init()) return 0;
-            if (!ReadV2(_mScroll, out var v)) return 0;
-            if (v.y != 0 && !_loggedRead) { _loggedRead = true; Plugin.L.LogInfo($"부대창 휠: 첫 휠 입력 {v.y}"); }
-            return v.y;
+            Init(frame);
+            float y = 0; string how = ""; bool readable = false;   // 값을 읽을 수 있는 방법이 하나라도 되면 예전 Input(예외가 날 수 있음)은 안 씀
+            foreach (var a in _uiScroll) { if (ToV2(ReadBoxed(a), out var v)) { readable = true; if (v.y != 0) { y = v.y; how = "UI/ScrollWheel"; break; } } }
+            if (y == 0 && _mScroll != IntPtr.Zero)
+            {
+                var m = Mouse();
+                if (m != IntPtr.Zero && ToV2(ReadBoxed(Il2Cpp.Invoke(_mScroll, m)), out var v)) { readable = true; if (v.y != 0) { y = v.y; how = "Mouse.scroll"; } }
+            }
+            if (y == 0 && !readable && !_legacyBad)
+            {
+                if (!_loggedFail) { _loggedFail = true; Plugin.L.LogInfo("부대창 휠: Input System 값 읽기 실패, 예전 Input 으로 시도"); }
+                var r = Il2Cpp.Invoke(Il2Cpp.Method(Il2Cpp.Class("UnityEngine", "Input"), "get_mouseScrollDelta", 0), IntPtr.Zero);
+                if (r != IntPtr.Zero) { var v = *(V2*)Il2Cpp.il2cpp_object_unbox(r); if (v.y != 0) { y = v.y; how = "Input.mouseScrollDelta"; } }
+                else { _legacyBad = true; Plugin.L.LogWarning("부대창 휠: 휠 값을 읽을 방법이 없음"); }
+            }
+            if (y != 0 && how != _how) { _how = how; Plugin.L.LogInfo($"부대창 휠: {how} 로 읽음 ({y})"); }
+            return y;
         }
+        static bool MousePos(out float x, out float y)
+        {
+            x = y = 0;
+            var m = Mouse();
+            if (m != IntPtr.Zero && _mPos != IntPtr.Zero && ToV2(ReadBoxed(Il2Cpp.Invoke(_mPos, m)), out var v) && (v.x != 0 || v.y != 0))
+            { x = v.x; y = v.y; Pos("Mouse.position"); return true; }
+            var r = _legacyBad ? IntPtr.Zero : Il2Cpp.Invoke(Il2Cpp.Method(Il2Cpp.Class("UnityEngine", "Input"), "get_mousePosition", 0), IntPtr.Zero);
+            if (r == IntPtr.Zero) _legacyBad = true;
+            else { var p3 = *(V3*)Il2Cpp.il2cpp_object_unbox(r); if (p3.x != 0 || p3.y != 0) { x = p3.x; y = p3.y; Pos("Input.mousePosition"); return true; } }
+            if (GetCursorPos(out var p)) { ScreenToClient(GetForegroundWindow(), ref p); x = p.X; y = U.ScreenH() - p.Y; Pos("GetCursorPos"); return true; }
+            return false;
+        }
+        static void Pos(string how) { if (how != _posHow) { _posHow = how; Plugin.L.LogInfo("부대창 휠: 마우스 위치는 " + how); } }
         public static bool MouseOver(V3[] c)
         {
-            if (c == null || !ReadV2(_mPos, out var p)) return false;
-            return p.x >= c[0].x && p.x <= c[2].x && p.y >= c[0].y && p.y <= c[2].y;
+            if (c == null || !MousePos(out var x, out var y)) return false;
+            return x >= c[0].x && x <= c[2].x && y >= c[0].y && y <= c[2].y;
         }
+        // 부대창 위에서는 카메라 확대/축소를 끔 (부대창 윗줄은 게임이 UI 로 보지 않아 휠이 카메라 줌으로 갔음)
+        public static void BlockZoom(bool over, int frame = 0)
+        {
+            if (over) _blockFrame = frame;
+            if (over)
+            {
+                foreach (var z in _zoom) if (U.Alive(z) && U.ActionEnabled(z)) { U.ActionCall(z, "Disable"); if (!_zoomOff.Contains(z)) _zoomOff.Add(z); }
+            }
+            else if (_zoomOff.Count > 0)
+            {
+                foreach (var z in _zoomOff) if (U.Alive(z) && !U.ActionEnabled(z)) U.ActionCall(z, "Enable");
+                _zoomOff.Clear();
+            }
+        }
+        // 부대창이 사라지거나 배치가 멈춰 BlockZoom 이 안 불리면 카메라 줌을 다시 켬
+        public static void Watchdog(int frame) { if (_zoomOff.Count > 0 && frame - _blockFrame > 2) BlockZoom(false); }
         public static void LogMiss(V3[] c)
         {
             if (++_miss > 3 || c == null) return;
-            ReadV2(_mPos, out var p);
-            Plugin.L.LogInfo($"부대창 휠: 마우스가 부대창 밖 ({p.x:0},{p.y:0}) / 부대창 x={c[0].x:0}..{c[2].x:0} y={c[0].y:0}..{c[2].y:0}");
+            MousePos(out var x, out var y);
+            Plugin.L.LogInfo($"부대창 휠: 마우스가 부대창 밖 ({x:0},{y:0}) / 부대창 x={c[0].x:0}..{c[2].x:0} y={c[0].y:0}..{c[2].y:0}");
         }
     }
 
@@ -530,10 +610,15 @@ namespace DoW4ResourceBarMover
             // 부대가 많으면 줄이 계속 늘어 화면을 덮었음: 최대 MaxRows 줄만 보이고 나머지는 부대창 위에서 마우스 휠로 넘김
             int rows = Math.Min(allRows, Math.Max(1, Plugin.GridMaxRows.Value));
             int maxOff = allRows - rows;
-            float wheel = FrameHook.Pre ? 0 : Wheel.Read();     // 한 프레임에 한 번만 읽음
-            if (wheel != 0 && maxOff > 0 && Wheel.MouseOver(U.WorldCorners(_frameObj)))
-                _rowOff += wheel > 0 ? -1 : 1;                 // 휠 위로 = 앞 줄, 아래로 = 뒷 줄
-            else if (wheel != 0 && maxOff > 0) Wheel.LogMiss(U.WorldCorners(_frameObj));
+            if (!FrameHook.Pre)                                 // 한 프레임에 한 번만
+            {
+                var fc = U.WorldCorners(_frameObj);
+                bool over = Wheel.MouseOver(fc);
+                Wheel.BlockZoom(over, frame);
+                float wheel = Wheel.Read(frame);
+                if (wheel != 0 && maxOff > 0 && over) _rowOff += wheel > 0 ? -1 : 1;   // 휠 위로 = 앞 줄, 아래로 = 뒷 줄
+                else if (wheel != 0 && maxOff > 0) Wheel.LogMiss(fc);
+            }
             if (_rowOff > maxOff) _rowOff = maxOff;
             if (_rowOff < 0) _rowOff = 0;
             float gap = Plugin.GridRowGap.Value;
