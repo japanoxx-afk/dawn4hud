@@ -1,6 +1,6 @@
 # DoW4 통합 런처 다운로드
 
-[DoW4_Launcher.zip 받기](https://github.com/japanoxx-afk/dawn4hud/raw/download/DoW4_Launcher.zip) (버전 2026.12.14.5)
+[DoW4_Launcher.zip 받기](https://github.com/japanoxx-afk/dawn4hud/raw/download/DoW4_Launcher.zip) (버전 2026.12.14.6)
 
 1. zip 우클릭 > 속성 > '차단 해제' 체크 후 원하는 곳에 풀기
 2. 게임을 끈 상태에서 DoW4Launcher.bat 실행
