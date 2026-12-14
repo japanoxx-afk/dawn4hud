@@ -1,6 +1,6 @@
 {
-    "version": "2026.12.14.11",
-    "notes": "전체 재설치 뒤 HUD 가 원래대로 보이던 문제 수정. 관전 슬롯은 [모두 설치]에서 빠지고 [관전 슬롯 설치] 버튼으로만 설치.",
+    "version": "2026.12.14.12",
+    "notes": "부대창이 2줄을 넘을 때 마우스 휠로 넘겨지지 않던 문제 수정.",
     "files": [
         {
             "url": "dist/DoW4Launcher.ps1",
@@ -20,7 +20,7 @@
         {
             "url": "dist/pack/BepInEx_pack/BepInEx/patchers/ResourceBarMover.dll",
             "dst": "mods\\BepInEx_pack\\BepInEx\\patchers\\ResourceBarMover.dll",
-            "sha256": "194b78f80c6db86431cd02a87fafac99d8e8bb3327ca70ae986ca9fc1ead5221"
+            "sha256": "a28906ece63940c7f0ea8057fe41cdcf54d405379354891f7056a2927cea8ccc"
         },
         {
             "url": "dist/pack/BepInEx_pack/BepInEx/config/DoW4_DefaultBindings.json",
@@ -45,7 +45,7 @@
         {
             "url": "dist/CHANGELOG.txt",
             "dst": "CHANGELOG.txt",
-            "sha256": "8dd3e4dc14edd854d0541ab8c3c59d217b8c605bd12d7fbfb995a16b83bd33a5"
+            "sha256": "e16a5869df64e039232c317c92de73acce9b15475741138cea0d44080f83658a"
         }
     ]
 }

@@ -409,49 +409,61 @@ namespace DoW4ResourceBarMover
     }
 
     // 부대창 칸을 N열 여러 줄로 배치 (카드 크기 유지, 부대창 테두리는 위로 늘림)
-    // 마우스 휠 읽기: 게임은 새 Input System 을 쓰고 부대창 ScrollRect 는 칸 배치 때문에 꺼 두므로,
-    // 윈도우 저수준 마우스 훅으로 휠 값만 모아 둔다(전용 스레드, 휠 값만 더하고 바로 넘김)
-    static class Wheel
+    // 마우스 휠 읽기: 게임은 Unity 새 Input System 을 쓰므로 Mouse.current.scroll / position 을 직접 읽음.
+    // (2026.12.14.5 의 윈도우 마우스 훅은 게임에서 휠 값이 들어오지 않아 스크롤이 안 됐음)
+    static unsafe class Wheel
     {
-        delegate IntPtr HookProc(int code, IntPtr w, IntPtr l);
-        [DllImport("user32.dll")] static extern IntPtr SetWindowsHookExW(int id, HookProc fn, IntPtr mod, uint tid);
-        [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr h, int code, IntPtr w, IntPtr l);
-        [DllImport("user32.dll")] static extern int GetMessageW(out MSG m, IntPtr h, uint a, uint b);
-        [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandleW(IntPtr name);
-        [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
-        [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr h, ref POINT p);
-        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
-        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
-        [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
-        [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr hwnd; public uint msg; public IntPtr w, l; public uint time; public POINT pt; }
-        static HookProc _proc; static Thread _t; static int _acc;
-        public static void Start()
+        static IntPtr _mGetCurrent, _mScroll, _mPos, _mRead, _mouseCls; static bool _tried, _ok, _loggedRead; static int _miss;
+        [StructLayout(LayoutKind.Sequential)] struct V2 { public float x, y; }
+        static readonly Dictionary<IntPtr, IntPtr> _readByCls = new();
+        static bool Init()
         {
-            if (_t != null) return;
-            _t = new Thread(() =>
-            {
-                _proc = Proc;
-                var h = SetWindowsHookExW(14, _proc, GetModuleHandleW(IntPtr.Zero), 0);   // WH_MOUSE_LL
-                if (h == IntPtr.Zero) { Plugin.L.LogWarning("부대창 휠: 마우스 훅 설치 실패 " + Marshal.GetLastWin32Error()); return; }
-                Plugin.L.LogInfo("부대창 휠 스크롤 준비");
-                while (GetMessageW(out _, IntPtr.Zero, 0, 0) > 0) { }
-            }) { IsBackground = true, Name = "DoW4 squad wheel" };
-            _t.Start();
+            if (_tried) return _ok;
+            _tried = true;
+            _mouseCls = Il2Cpp.Class("UnityEngine.InputSystem", "Mouse");
+            var pointer = Il2Cpp.Class("UnityEngine.InputSystem", "Pointer");
+            var ctl = Il2Cpp.Class("UnityEngine.InputSystem", "InputControl");
+            _mGetCurrent = _mouseCls == IntPtr.Zero ? IntPtr.Zero : Il2Cpp.Method(_mouseCls, "get_current", 0);
+            _mScroll = _mouseCls == IntPtr.Zero ? IntPtr.Zero : Il2Cpp.Method(_mouseCls, "get_scroll", 0);
+            _mPos = pointer == IntPtr.Zero ? IntPtr.Zero : Il2Cpp.Method(pointer, "get_position", 0);
+            _mRead = ctl == IntPtr.Zero ? IntPtr.Zero : Il2Cpp.Method(ctl, "ReadValueAsObject", 0);
+            _ok = _mGetCurrent != IntPtr.Zero && _mScroll != IntPtr.Zero && _mPos != IntPtr.Zero && _mRead != IntPtr.Zero;
+            Plugin.L.LogInfo(_ok ? "부대창 휠 스크롤 준비 (Input System)" : $"부대창 휠: Input System 을 못 찾음 mouse={_mouseCls != IntPtr.Zero} cur={_mGetCurrent != IntPtr.Zero} scroll={_mScroll != IntPtr.Zero} pos={_mPos != IntPtr.Zero} read={_mRead != IntPtr.Zero}");
+            return _ok;
         }
-        static IntPtr Proc(int code, IntPtr w, IntPtr l)
+        static bool ReadV2(IntPtr getter, out V2 v)
         {
-            if (code >= 0 && (long)w == 0x020A) Interlocked.Add(ref _acc, (short)(Marshal.ReadInt32(l, 8) >> 16));
-            return CallNextHookEx(IntPtr.Zero, code, w, l);
+            v = default;
+            var mouse = Il2Cpp.Invoke(_mGetCurrent, IntPtr.Zero);
+            if (mouse == IntPtr.Zero) return false;
+            var c = Il2Cpp.Invoke(getter, mouse);
+            if (c == IntPtr.Zero) return false;
+            // ReadValueAsObject 는 가상 메서드: 실제 컨트롤 클래스(Vector2Control → InputControl<Vector2>)에서 찾아 부름
+            var k = Il2Cpp.il2cpp_object_get_class(c);
+            if (!_readByCls.TryGetValue(k, out var rm)) { rm = Il2Cpp.Method(k, "ReadValueAsObject", 0); if (rm == IntPtr.Zero) rm = _mRead; _readByCls[k] = rm; }
+            var boxed = Il2Cpp.Invoke(rm, c);
+            if (boxed == IntPtr.Zero) return false;
+            v = *(V2*)Il2Cpp.il2cpp_object_unbox(boxed);
+            return true;
         }
-        public static int Take() => Interlocked.Exchange(ref _acc, 0);
+        // 이번 프레임의 휠 값 (+ 위로, - 아래로, 0 없음)
+        public static float Read()
+        {
+            if (!Init()) return 0;
+            if (!ReadV2(_mScroll, out var v)) return 0;
+            if (v.y != 0 && !_loggedRead) { _loggedRead = true; Plugin.L.LogInfo($"부대창 휠: 첫 휠 입력 {v.y}"); }
+            return v.y;
+        }
         public static bool MouseOver(V3[] c)
         {
-            if (c == null || !GetCursorPos(out var p)) return false;
-            var h = GetForegroundWindow(); GetWindowThreadProcessId(h, out var pid);
-            if (pid != (uint)Environment.ProcessId) return false;
-            ScreenToClient(h, ref p);
-            float x = p.X, y = U.ScreenH() - p.Y;
-            return x >= c[0].x && x <= c[2].x && y >= c[0].y && y <= c[2].y;
+            if (c == null || !ReadV2(_mPos, out var p)) return false;
+            return p.x >= c[0].x && p.x <= c[2].x && p.y >= c[0].y && p.y <= c[2].y;
+        }
+        public static void LogMiss(V3[] c)
+        {
+            if (++_miss > 3 || c == null) return;
+            ReadV2(_mPos, out var p);
+            Plugin.L.LogInfo($"부대창 휠: 마우스가 부대창 밖 ({p.x:0},{p.y:0}) / 부대창 x={c[0].x:0}..{c[2].x:0} y={c[0].y:0}..{c[2].y:0}");
         }
     }
 
@@ -518,12 +530,12 @@ namespace DoW4ResourceBarMover
             // 부대가 많으면 줄이 계속 늘어 화면을 덮었음: 최대 MaxRows 줄만 보이고 나머지는 부대창 위에서 마우스 휠로 넘김
             int rows = Math.Min(allRows, Math.Max(1, Plugin.GridMaxRows.Value));
             int maxOff = allRows - rows;
-            int wheel = Wheel.Take();
+            float wheel = FrameHook.Pre ? 0 : Wheel.Read();     // 한 프레임에 한 번만 읽음
             if (wheel != 0 && maxOff > 0 && Wheel.MouseOver(U.WorldCorners(_frameObj)))
                 _rowOff += wheel > 0 ? -1 : 1;                 // 휠 위로 = 앞 줄, 아래로 = 뒷 줄
+            else if (wheel != 0 && maxOff > 0) Wheel.LogMiss(U.WorldCorners(_frameObj));
             if (_rowOff > maxOff) _rowOff = maxOff;
             if (_rowOff < 0) _rowOff = 0;
-            if (maxOff > 0) Wheel.Start();
             float gap = Plugin.GridRowGap.Value;
 
             var vc = U.WorldCorners(_viewport);
