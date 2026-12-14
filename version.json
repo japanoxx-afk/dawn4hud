@@ -1,6 +1,6 @@
 {
-    "version": "2026.12.14.9",
-    "notes": "관전 슬롯을 리플레이와 따로 설치/제거하는 [관전 슬롯 설치] / [관전 슬롯 제거] 버튼. (이전: 업데이트 내역 보기, 미니맵 회전 고정, 부대창 최대 2줄)",
+    "version": "2026.12.14.10",
+    "notes": "미니맵 회전 고정 기능을 되돌렸습니다(미니맵이 다시 게임 기본대로 돎). (이전: 관전 슬롯 따로 설치/제거, 업데이트 내역 보기)",
     "files": [
         {
             "url": "dist/DoW4Launcher.ps1",
@@ -20,7 +20,7 @@
         {
             "url": "dist/pack/BepInEx_pack/BepInEx/patchers/ResourceBarMover.dll",
             "dst": "mods\\BepInEx_pack\\BepInEx\\patchers\\ResourceBarMover.dll",
-            "sha256": "9f2ac661b833fdb4e04bfa491833a0aa7afd1d94bed5b7edb3c99f81187a108c"
+            "sha256": "38ae8b0c52955b7aeb7f3d570d3024ea7addcd64003e826c4eb60a2e995841b3"
         },
         {
             "url": "dist/pack/BepInEx_pack/BepInEx/config/DoW4_DefaultBindings.json",
@@ -45,7 +45,7 @@
         {
             "url": "dist/CHANGELOG.txt",
             "dst": "CHANGELOG.txt",
-            "sha256": "be83e9dba49205f80eebc0efb1a1862af27a3cf150513ab43172b16356317ea1"
+            "sha256": "3032f72fdaa9df4af647d9506605ad7196106b7243e50647d1905030fc497bfd"
         }
     ]
 }
