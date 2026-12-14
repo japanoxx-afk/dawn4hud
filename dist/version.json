@@ -1,31 +1,31 @@
 {
-    "version":  "2026.12.12.1",
-    "notes":  "프레임 드랍 개선: 대전 중 무거운 검색 작업 제거, 기능별 처리 시간 기록",
-    "files":  [
-                  {
-                      "url":  "dist/DoW4Launcher.ps1",
-                      "dst":  "DoW4Launcher.ps1",
-                      "sha256":  "9ee00c9537b1984afae50ab32548d746b3653adc10572af3d3f6deced74a7952"
-                  },
-                  {
-                      "url":  "dist/DoW4Launcher.bat",
-                      "dst":  "DoW4Launcher.bat",
-                      "sha256":  "4419e3ddebd8dbceb0818d04e8cbb1ec11c0496945004f8216ab561c568ec843"
-                  },
-                  {
-                      "url":  "dist/DoW4_DefaultBindings.json",
-                      "dst":  "DoW4_DefaultBindings.json",
-                      "sha256":  "e28c099d941d02dd8946bb3fc2cf59f83f4e360cc2ec81099677e471584a52e5"
-                  },
-                  {
-                      "url":  "dist/pack/BepInEx_pack/BepInEx/patchers/ResourceBarMover.dll",
-                      "dst":  "mods\\BepInEx_pack\\BepInEx\\patchers\\ResourceBarMover.dll",
-                      "sha256":  "e3e7de95f214f13d2e44d291913222845e2111bd1d95270e77a26a0b50e5857d"
-                  },
-                  {
-                      "url":  "dist/pack/BepInEx_pack/BepInEx/config/DoW4_DefaultBindings.json",
-                      "dst":  "mods\\BepInEx_pack\\BepInEx\\config\\DoW4_DefaultBindings.json",
-                      "sha256":  "e28c099d941d02dd8946bb3fc2cf59f83f4e360cc2ec81099677e471584a52e5"
-                  }
-              ]
+    "version": "2026.12.14.3",
+    "notes": "F10 리플레이 창이 안 열리던 문제 수정(모드 로더를 덮어쓰지 않음), 부대 지정 시 부대창 깨짐 수정, 런처 자동 업데이트·업데이트 확인 버튼, 게임 폴더 경로 붙여넣기, 로그 위치 버튼",
+    "files": [
+        {
+            "url": "dist/DoW4Launcher.ps1",
+            "dst": "DoW4Launcher.ps1",
+            "sha256": "922da16dad78d36ddf5e7beb4b2ae0e82e66d42afc9db7781c37e110fff67cf8"
+        },
+        {
+            "url": "dist/DoW4Launcher.bat",
+            "dst": "DoW4Launcher.bat",
+            "sha256": "4419e3ddebd8dbceb0818d04e8cbb1ec11c0496945004f8216ab561c568ec843"
+        },
+        {
+            "url": "dist/DoW4_DefaultBindings.json",
+            "dst": "DoW4_DefaultBindings.json",
+            "sha256": "e28c099d941d02dd8946bb3fc2cf59f83f4e360cc2ec81099677e471584a52e5"
+        },
+        {
+            "url": "dist/pack/BepInEx_pack/BepInEx/patchers/ResourceBarMover.dll",
+            "dst": "mods\\BepInEx_pack\\BepInEx\\patchers\\ResourceBarMover.dll",
+            "sha256": "206628c480cb87b87d029f7c5cc3d377da3dd062c1f03bfa5c8b1265a058aa9f"
+        },
+        {
+            "url": "dist/pack/BepInEx_pack/BepInEx/config/DoW4_DefaultBindings.json",
+            "dst": "mods\\BepInEx_pack\\BepInEx\\config\\DoW4_DefaultBindings.json",
+            "sha256": "e28c099d941d02dd8946bb3fc2cf59f83f4e360cc2ec81099677e471584a52e5"
+        }
+    ]
 }

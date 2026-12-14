@@ -338,19 +338,38 @@ function Install-Mod {
     if (Test-GameRunning) { throw '게임을 종료한 뒤 설치하세요.' }
     if (-not $GameExeDir -or -not (Test-Path (Join-Path $GameExeDir 'DawnOfWar4.exe'))) { throw "게임 폴더를 찾지 못했습니다. [게임 폴더 선택]으로 Dawn of War 4 설치 폴더를 지정하세요." }
     if (-not (Test-Path $ModPack)) { throw "패치 파일이 없습니다: $ModPack" }
-    if (-not (Test-ModInstalled)) {
+    $hasLoader = Test-Path (Join-Path $GameExeDir 'BepInEx\core\BepInEx.Unity.IL2CPP.dll')   # 리플레이 플러그인 등이 이미 깐 BepInEx 면 그대로 덮어써도 됨
+    if (-not (Test-ModInstalled) -and -not $hasLoader) {
         foreach ($n in $ModTopLevel) {
             if ((Test-Path (Join-Path $GameExeDir $n)) -and $n -ne 'BepInEx' -and $n -ne 'dotnet') { throw "게임 폴더에 같은 이름의 파일이 이미 있습니다: $n (직접 확인이 필요합니다)" }
         }
     }
-    Copy-Item (Join-Path $ModPack '*') $GameExeDir -Recurse -Force
-    Copy-Item (Join-Path $ModPack '.doorstop_version') $GameExeDir -Force
+    if ($hasLoader) {
+        # 모드 로더가 이미 있으면(리플레이 플러그인이 깐 것) 로더 파일은 절대 덮어쓰지 않음.
+        # 리플레이 플러그인은 이 게임용으로 고친 LibCpp2IL / Il2CppInterop 를 쓰는데, 일반판으로 덮으면
+        # 'Failed to find code registration' 오류로 플러그인이 하나도 안 떠서 F10 리플레이 창이 안 열렸음.
+        $pd = Join-Path $GameExeDir 'BepInEx\patchers'; $cd = Join-Path $GameExeDir 'BepInEx\config'
+        New-Item -ItemType Directory -Force $pd, $cd | Out-Null
+        Copy-Item (Join-Path $ModPack 'BepInEx\patchers\*') $pd -Recurse -Force
+        Copy-Item (Join-Path $ModPack 'BepInEx\config\DoW4_DefaultBindings.json') $cd -Force
+        if (-not (Test-Path (Join-Path $cd 'BepInEx.cfg'))) { Copy-Item (Join-Path $ModPack 'BepInEx\config\BepInEx.cfg') $cd -Force }
+    } else {
+        Copy-Item (Join-Path $ModPack '*') $GameExeDir -Recurse -Force
+        Copy-Item (Join-Path $ModPack '.doorstop_version') $GameExeDir -Force
+    }
     Save-ModSettings (Get-ModSettings)
 }
 
 function Remove-Mod {
     if (Test-GameRunning) { throw '게임을 종료한 뒤 제거하세요.' }
     if (-not $GameExeDir) { throw '게임 폴더를 먼저 지정하세요.' }
+    # HUD 패치가 한국어로 바꿔 둔 리플레이 플러그인 이름표를 영어 원본으로 되돌림
+    $obs = Join-Path $GameExeDir 'BepInEx\observer'
+    $koEn = Join-Path $obs 'ko\en'
+    if (Test-Path $koEn) {
+        Copy-Item (Join-Path $koEn '*.tsv') $obs -Force -ErrorAction SilentlyContinue
+        Remove-Item (Join-Path $obs 'ko') -Recurse -Force -ErrorAction SilentlyContinue
+    }
     # 다른 BepInEx 모드(리플레이 플러그인 등)가 있으면 BepInEx 는 남기고 HUD 패치 파일만 지움
     $others = @(Get-ChildItem (Join-Path $GameExeDir 'BepInEx\plugins'), (Join-Path $GameExeDir 'BepInEx\patchers') -Recurse -Filter *.dll -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'ResourceBarMover.dll' })
     if ($others.Count -gt 0) {
@@ -361,6 +380,85 @@ function Remove-Mod {
     foreach ($n in $ModTopLevel) {
         $p = Join-Path $GameExeDir $n
         if (Test-Path $p) { Remove-Item $p -Recurse -Force }
+    }
+}
+
+# ---------------- 리플레이/관전 플러그인 (Dow4Observer, 제작: lunarmerlin.net) ----------------
+# 플러그인 파일은 이 패키지에 넣지 않고, 설치할 때 제작자의 공식 사이트에서 최신판을 받아 설치합니다.
+# 인터넷이 안 되는 PC용: mods\replay 폴더에 Dow4Observer-*.zip 을 넣어 두면 그 파일로 설치합니다.
+$ReplayUrl = 'https://lunarmerlin.net/dow4/Dow4Observer-latest.zip'
+$ReplayPage = 'https://lunarmerlin.net/dow4/'
+$ReplayLocalDir = Join-Path $PSScriptRoot 'mods\replay'
+
+function Get-ReplayDll {
+    if (-not $GameExeDir) { return $null }
+    foreach ($n in 'Dow4Observer.dll', 'Dow4Replays.dll') {
+        $f = Get-ChildItem (Join-Path $GameExeDir 'BepInEx\plugins') -Recurse -Filter $n -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($f) { return $f }
+    }
+    return $null
+}
+function Test-ReplayInstalled { [bool](Get-ReplayDll) }
+function Get-ReplayVersion {
+    $f = Get-ReplayDll
+    if (-not $f) { return $null }
+    $v = Join-Path $GameExeDir 'BepInEx\observer\version.txt'
+    if (Test-Path $v) { try { return ([IO.File]::ReadAllText($v)).Trim() } catch { } }
+    return $f.VersionInfo.ProductVersion
+}
+
+# 설치용 zip 준비: 공식 사이트에서 받기 -> 실패하면 mods\replay 안의 zip
+function Get-ReplayZip([scriptblock]$Progress) {
+    $tmp = Join-Path $env:TEMP ('DoW4Replay_' + [guid]::NewGuid().ToString('N') + '.zip')
+    $err = $null
+    try {
+        if ($Progress) { & $Progress '리플레이 플러그인을 공식 사이트에서 받는 중... (약 50MB)' }
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $wc = New-Object Net.WebClient; $wc.Headers['User-Agent'] = 'DoW4Launcher'
+        $wc.DownloadFile($ReplayUrl + '?t=' + [DateTime]::UtcNow.Ticks, $tmp)
+        return @{ Path = $tmp; Temp = $true; From = $ReplayUrl }
+    } catch { $err = $_.Exception.Message; Remove-Item $tmp -Force -ErrorAction SilentlyContinue }
+    $local = Get-ChildItem $ReplayLocalDir -Filter 'Dow4Observer*.zip' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($local) { return @{ Path = $local.FullName; Temp = $false; From = $local.FullName } }
+    throw "리플레이 플러그인을 받지 못했습니다: $err`r`n인터넷 연결을 확인하거나, $ReplayPage 에서 zip 을 받아 런처의 mods\replay 폴더에 넣은 뒤 다시 누르세요."
+}
+
+function Install-Replay([scriptblock]$Progress) {
+    if (Test-GameRunning) { throw '게임을 종료한 뒤 설치하세요.' }
+    if (-not $GameExeDir -or -not (Test-Path (Join-Path $GameExeDir 'DawnOfWar4.exe'))) { throw "게임 폴더를 찾지 못했습니다. [게임 폴더 선택]으로 Dawn of War 4 설치 폴더를 지정하세요." }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = Get-ReplayZip $Progress
+    $ex = Join-Path $env:TEMP ('DoW4ReplayX_' + [guid]::NewGuid().ToString('N'))
+    try {
+        if ($Progress) { & $Progress '압축 푸는 중...' }
+        [IO.Compression.ZipFile]::ExtractToDirectory($zip.Path, $ex)
+        if (-not (Test-Path (Join-Path $ex 'BepInEx\plugins\Dow4Observer.dll'))) { throw "받은 파일에 Dow4Observer.dll 이 없습니다 (사이트 구성이 바뀐 듯): $($zip.From)" }
+        if ($Progress) { & $Progress '게임 폴더에 복사하는 중...' }
+        # 0.6.0 부터 Dow4Replays.dll -> Dow4Observer.dll 로 이름이 바뀜: 예전 파일이 같이 있으면 두 번 실행되므로 지움
+        Get-ChildItem (Join-Path $GameExeDir 'BepInEx\plugins') -Recurse -Filter 'Dow4Replays.dll' -ErrorAction SilentlyContinue | Remove-Item -Force
+        # 이미 HUD 패치를 깔았으면 BepInEx 설정(BepInEx.cfg)은 그대로 둠
+        Copy-Item (Join-Path $ex '*') $GameExeDir -Recurse -Force
+        # 예전 런처가 로더를 일반판으로 덮어 interop 생성이 실패했던 PC: 실패한 흔적을 지워 다음 실행 때 다시 만들게 함
+        $interop = Join-Path $GameExeDir 'BepInEx\interop'
+        if ((Test-Path $interop) -and -not (Test-Path (Join-Path $interop 'UnityEngine.CoreModule.dll'))) { Remove-Item $interop -Recurse -Force -ErrorAction SilentlyContinue }
+        $v = Join-Path $ex 'BepInEx\observer\version.txt'
+        return $(if (Test-Path $v) { ([IO.File]::ReadAllText($v)).Trim() } else { '' })
+    } finally {
+        Remove-Item $ex -Recurse -Force -ErrorAction SilentlyContinue
+        if ($zip.Temp) { Remove-Item $zip.Path -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+function Remove-Replay {
+    if (Test-GameRunning) { throw '게임을 종료한 뒤 제거하세요.' }
+    if (-not $GameExeDir) { throw '게임 폴더를 먼저 지정하세요.' }
+    Get-ChildItem (Join-Path $GameExeDir 'BepInEx\plugins') -Recurse -Include 'Dow4Observer.dll', 'Dow4Replays.dll' -ErrorAction SilentlyContinue | Remove-Item -Force
+    Remove-Item (Join-Path $GameExeDir 'BepInEx\observer') -Recurse -Force -ErrorAction SilentlyContinue
+    foreach ($n in 'Dow4Observer-README.txt', 'Uninstall-Dow4Observer.bat') { Remove-Item (Join-Path $GameExeDir $n) -Force -ErrorAction SilentlyContinue }
+    # 남은 모드가 없으면 모드 로더도 지워 게임을 원래대로
+    $left = @(Get-ChildItem (Join-Path $GameExeDir 'BepInEx\plugins'), (Join-Path $GameExeDir 'BepInEx\patchers') -Recurse -Filter *.dll -ErrorAction SilentlyContinue)
+    if ($left.Count -eq 0) {
+        foreach ($n in $ModTopLevel) { $p = Join-Path $GameExeDir $n; if (Test-Path $p) { Remove-Item $p -Recurse -Force } }
     }
 }
 
@@ -404,22 +502,36 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 
 # ---------------- 자동 업데이트 (GitHub: japanoxx-afk/dawn4hud, main 브랜치 dist 폴더) ----------------
 $UpdateBase = 'https://raw.githubusercontent.com/japanoxx-afk/dawn4hud/main/'
-function Invoke-UpdateCheck {
+function Get-LocalVersion {
+    $localFile = Join-Path $PSScriptRoot 'version.json'
+    if (Test-Path $localFile) { try { return [version](([IO.File]::ReadAllText($localFile, [Text.Encoding]::UTF8) | ConvertFrom-Json).version) } catch { } }
+    return [version]'0.0'
+}
+# 런처를 켤 때마다 자동으로 확인해 새 버전이 있으면 바로 업데이트. -Manual: [런처 업데이트 확인] 버튼(결과를 항상 알려 줌)
+function Invoke-UpdateCheck([switch]$Manual) {
     $remote = $null
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         $wc = New-Object Net.WebClient; $wc.Encoding = [Text.Encoding]::UTF8; $wc.Headers['User-Agent'] = 'DoW4Launcher'
         $remote = $wc.DownloadString($UpdateBase + 'dist/version.json?t=' + [DateTime]::UtcNow.Ticks) | ConvertFrom-Json
-    } catch { return }   # 인터넷이 없거나 GitHub 에 닿지 않으면 조용히 넘어감
+    } catch {   # 인터넷이 없거나 GitHub 에 닿지 않으면 자동 확인은 조용히 넘어감
+        if ($Manual) { [Windows.Forms.MessageBox]::Show("업데이트 서버에 연결하지 못했습니다.`r`n$($_.Exception.Message)", 'DoW4 런처 업데이트') | Out-Null }
+        return
+    }
     $localFile = Join-Path $PSScriptRoot 'version.json'
     $localVer = [version]'0.0'
     if (Test-Path $localFile) { try { $localVer = [version](([IO.File]::ReadAllText($localFile, [Text.Encoding]::UTF8) | ConvertFrom-Json).version) } catch { } }
-    if ([version]$remote.version -le $localVer) { return }
+    if ([version]$remote.version -le $localVer) {
+        if ($Manual) { [Windows.Forms.MessageBox]::Show("최신 버전입니다. ($localVer)", 'DoW4 런처 업데이트') | Out-Null }
+        return
+    }
     $cur = if ($localVer -eq [version]'0.0') { '알 수 없음' } else { "$localVer" }
-    $msg = "새 업데이트가 있습니다.`r`n`r`n현재: $cur`r`n새 버전: $($remote.version)"
-    if ($remote.notes) { $msg += "`r`n`r`n$($remote.notes)" }
-    $msg += "`r`n`r`n지금 업데이트할까요?"
-    if ([Windows.Forms.MessageBox]::Show($msg, 'DoW4 런처 업데이트', 'YesNo', 'Question') -ne 'Yes') { return }
+    if ($Manual) {
+        $msg = "새 업데이트가 있습니다.`r`n`r`n현재: $cur`r`n새 버전: $($remote.version)"
+        if ($remote.notes) { $msg += "`r`n`r`n$($remote.notes)" }
+        $msg += "`r`n`r`n지금 업데이트할까요?"
+        if ([Windows.Forms.MessageBox]::Show($msg, 'DoW4 런처 업데이트', 'YesNo', 'Question') -ne 'Yes') { return }
+    }
     try {
         # 1) 모두 임시 폴더에 받고 해시 확인 -> 2) 하나라도 틀리면 아무것도 바꾸지 않음
         $tmp = Join-Path $env:TEMP ('DoW4Update_' + [guid]::NewGuid().ToString('N')); New-Item -ItemType Directory $tmp | Out-Null
@@ -446,7 +558,7 @@ function Invoke-UpdateCheck {
         # 게임에 패치가 설치돼 있으면 새 패치 파일도 게임 폴더에 반영
         $note = ''
         if ($dllChanged -and $GameExeDir -and (Test-Path (Join-Path $GameExeDir 'BepInEx\patchers\ResourceBarMover.dll'))) {
-            if (Test-GameRunning) { $note = "`r`n`r`n게임이 켜져 있어 HUD 패치는 아직 반영하지 않았습니다. 게임을 끈 뒤 런처의 'HUD 패치' 탭에서 [패치 설치]를 눌러주세요." }
+            if (Test-GameRunning) { $note = "`r`n`r`n게임이 켜져 있어 HUD 패치는 아직 반영하지 않았습니다. 게임을 끈 뒤 런처의 '모드 설치' 탭에서 [HUD 패치만 설치]를 눌러주세요." }
             else {
                 Copy-Item (Join-Path $ModPack 'BepInEx\patchers\ResourceBarMover.dll') (Join-Path $GameExeDir 'BepInEx\patchers\') -Force
                 Copy-Item (Join-Path $ModPack 'BepInEx\config\DoW4_DefaultBindings.json') (Join-Path $GameExeDir 'BepInEx\config\') -Force -ErrorAction SilentlyContinue
@@ -454,11 +566,13 @@ function Invoke-UpdateCheck {
             }
         }
         if ($launcherChanged) {
-            [Windows.Forms.MessageBox]::Show("업데이트했습니다 ($($remote.version)).$note`r`n`r`n런처를 다시 시작합니다.", 'DoW4 런처 업데이트') | Out-Null
+            $nn = if ($remote.notes) { "`r`n`r`n$($remote.notes)" } else { '' }
+            [Windows.Forms.MessageBox]::Show("런처를 $cur -> $($remote.version) 으로 업데이트했습니다.$nn$note`r`n`r`n런처를 다시 시작합니다.", 'DoW4 런처 업데이트') | Out-Null
             Start-Process (Join-Path $PSScriptRoot 'DoW4Launcher.bat')
-            exit
+            [Environment]::Exit(0)
         }
-        [Windows.Forms.MessageBox]::Show("업데이트했습니다 ($($remote.version)).$note", 'DoW4 런처 업데이트') | Out-Null
+        $nn = if ($remote.notes) { "`r`n`r`n$($remote.notes)" } else { '' }
+        [Windows.Forms.MessageBox]::Show("$cur -> $($remote.version) 으로 업데이트했습니다.$nn$note", 'DoW4 런처 업데이트') | Out-Null
     } catch { [Windows.Forms.MessageBox]::Show("업데이트 실패: $_`r`n기존 파일은 그대로입니다.", 'DoW4 런처 업데이트') | Out-Null }
 }
 Invoke-UpdateCheck
@@ -503,6 +617,14 @@ $tabPlay.Controls.Add($btnPlay)
 
 $lblPlay = New-Object Windows.Forms.Label
 $lblPlay.Location = '20,245'; $lblPlay.Size = '840,60'
+$btnUpdate = New-Object Windows.Forms.Button
+$btnUpdate.Location = '260,180'; $btnUpdate.Size = '180,50'; $btnUpdate.Text = '런처 업데이트 확인'
+$lblVer = New-Object Windows.Forms.Label; $lblVer.Location = '460,197'; $lblVer.Size = '400,20'; $lblVer.Text = "런처 버전: $(Get-LocalVersion)"
+$tabPlay.Controls.AddRange(@($btnUpdate, $lblVer))
+$btnUpdate.Add_Click({
+    $form.Cursor = 'WaitCursor'
+    try { Invoke-UpdateCheck -Manual } finally { $form.Cursor = 'Default'; $lblVer.Text = "런처 버전: $(Get-LocalVersion)" }
+})
 $tabPlay.Controls.Add($lblPlay)
 
 $btnPlay.Add_Click({
@@ -718,12 +840,12 @@ $btnApply.Add_Click({
 })
 
 # ---------- 탭 4: 자원창 패치 ----------
-$tabMod = New-Object Windows.Forms.TabPage; $tabMod.Text = 'HUD 패치'
+$tabMod = New-Object Windows.Forms.TabPage; $tabMod.Text = '모드 설치 (리플레이 + HUD)'
 $tabs.TabPages.Add($tabMod)
 
 $lblMod = New-Object Windows.Forms.Label
-$lblMod.Location = '20,15'; $lblMod.Size = '840,78'
-$lblMod.Text = "좌상단 자원창을 부대창 위 왼쪽으로 옮기는 화면 표시 패치입니다. (BepInEx 모드 로더 + ResourceBarMover)`r`n게임 원본 파일은 덮어쓰지 않고 파일을 추가만 하며, '제거'를 누르면 추가한 파일을 모두 지웁니다.`r`n주의: 멀티플레이 파일 검사에 걸리지 않는다고 보장할 수 없습니다. 게임 업데이트 후 문제가 생기면 먼저 제거하세요."
+$lblMod.Location = '20,10'; $lblMod.Size = '840,80'
+$lblMod.Text = "[모두 설치] 한 번으로 리플레이/관전 플러그인(Dow4Observer, 공식 사이트에서 최신판을 받음)과 HUD 패치(자원창 이동, 부대창 2행, 리플레이 한국어)를 함께 설치합니다.`r`n게임 원본 파일은 덮어쓰지 않고 파일을 추가만 하며, '제거'를 누르면 추가한 파일을 지웁니다. 리플레이 단축키: F10 리플레이 목록, F9 관전 막대, F7 게임 HUD 끄기.`r`n주의: 멀티플레이 파일 검사에 걸리지 않는다고 보장할 수 없습니다. 관전 슬롯을 쓰려면 방의 모두가 같은 리플레이 플러그인 버전이어야 합니다."
 $tabMod.Controls.Add($lblMod)
 
 $lblModState = New-Object Windows.Forms.Label
@@ -732,30 +854,66 @@ $lblModState.Font = New-Object Drawing.Font('맑은 고딕', 10, [Drawing.FontSt
 $tabMod.Controls.Add($lblModState)
 
 function Update-ModState {
-    $st = if (Test-ModInstalled) { '상태: 설치됨' } elseif (-not $GameExeDir) { '상태: 게임 폴더를 찾지 못함 → [게임 폴더 선택]을 누르세요' } else { '상태: 설치 안 됨' }
+    if (-not $GameExeDir) { $st = '상태: 게임 폴더를 찾지 못함 → [게임 폴더 선택]을 누르세요' }
+    else {
+        $hud = if (Test-ModInstalled) { '설치됨' } else { '설치 안 됨' }
+        $rv = Get-ReplayVersion
+        $rp = if ($rv) { "설치됨 ($rv)" } elseif (Test-ReplayInstalled) { '설치됨' } else { '설치 안 됨' }
+        $st = "HUD 패치: $hud    ·    리플레이/관전 플러그인: $rp"
+    }
     $lblModState.Text = $st
-    $lblGameDir.Text = '게임 폴더: ' + $(if ($GameExeDir) { $GameExeDir } else { '(찾지 못함)' })
+    if (-not $txtGameDir.Focused) { $txtGameDir.Text = $(if ($GameExeDir) { $GameExeDir } else { '' }) }
 }
 
-$btnModInstall = New-Object Windows.Forms.Button; $btnModInstall.Location = '20,145'; $btnModInstall.Size = '200,36'; $btnModInstall.Text = '패치 설치'
-$btnModRemove = New-Object Windows.Forms.Button; $btnModRemove.Location = '230,145'; $btnModRemove.Size = '200,36'; $btnModRemove.Text = '패치 제거 (원래대로)'
-$btnGameDir = New-Object Windows.Forms.Button; $btnGameDir.Location = '440,145'; $btnGameDir.Size = '200,36'; $btnGameDir.Text = '게임 폴더 선택'
-$lblGameDir = New-Object Windows.Forms.Label; $lblGameDir.Location = '20,95'; $lblGameDir.Size = '840,20'
-$tabMod.Controls.AddRange(@($btnModInstall, $btnModRemove, $btnGameDir, $lblGameDir))
-$btnGameDir.Add_Click({
-    $dlg = New-Object Windows.Forms.FolderBrowserDialog
-    $dlg.Description = 'Dawn of War 4 설치 폴더(DawnOfWar4.exe 가 있는 폴더 또는 그 상위 폴더)를 고르세요'
-    if ($dlg.ShowDialog($form) -ne 'OK') { return }
-    $d = Resolve-GameExeDir $dlg.SelectedPath
-    if (-not $d) { Show-Info "그 폴더에서 DawnOfWar4.exe 를 찾지 못했습니다.`r`n$($dlg.SelectedPath)"; return }
+$btnAllInstall = New-Object Windows.Forms.Button; $btnAllInstall.Location = '20,145'; $btnAllInstall.Size = '200,40'; $btnAllInstall.Text = '모두 설치 / 업데이트'
+$btnAllInstall.Font = New-Object Drawing.Font('맑은 고딕', 10, [Drawing.FontStyle]::Bold)
+$btnModInstall = New-Object Windows.Forms.Button; $btnModInstall.Location = '230,147'; $btnModInstall.Size = '150,36'; $btnModInstall.Text = 'HUD 패치만 설치'
+$btnReplayInstall = New-Object Windows.Forms.Button; $btnReplayInstall.Location = '390,147'; $btnReplayInstall.Size = '150,36'; $btnReplayInstall.Text = '리플레이만 설치'
+$btnGameDir = New-Object Windows.Forms.Button; $btnGameDir.Location = '550,147'; $btnGameDir.Size = '150,36'; $btnGameDir.Text = '게임 폴더 선택'
+$btnModRemove = New-Object Windows.Forms.Button; $btnModRemove.Location = '230,189'; $btnModRemove.Size = '150,30'; $btnModRemove.Text = 'HUD 패치 제거'
+$btnReplayRemove = New-Object Windows.Forms.Button; $btnReplayRemove.Location = '390,189'; $btnReplayRemove.Size = '150,30'; $btnReplayRemove.Text = '리플레이 제거'
+$lnkReplay = New-Object Windows.Forms.LinkLabel; $lnkReplay.Location = '550,195'; $lnkReplay.Size = '300,20'; $lnkReplay.Text = '리플레이 플러그인 공식 사이트'
+$lnkReplay.Add_LinkClicked({ Start-Process $ReplayPage })
+# 게임 폴더: 경로를 붙여넣고 [적용] (또는 Enter). [게임 폴더 선택]은 주소창에 경로를 붙여넣을 수 있는 파일 찾기 창
+$lblGameDir = New-Object Windows.Forms.Label; $lblGameDir.Location = '20,94'; $lblGameDir.Size = '70,20'; $lblGameDir.Text = '게임 폴더:'
+$txtGameDir = New-Object Windows.Forms.TextBox; $txtGameDir.Location = '92,91'; $txtGameDir.Size = '608,23'
+$btnGameDirApply = New-Object Windows.Forms.Button; $btnGameDirApply.Location = '706,90'; $btnGameDirApply.Size = '70,24'; $btnGameDirApply.Text = '적용'
+$btnLog = New-Object Windows.Forms.Button; $btnLog.Location = '710,147'; $btnLog.Size = '150,36'; $btnLog.Text = '로그 파일 위치 열기'
+$tabMod.Controls.AddRange(@($btnAllInstall, $btnModInstall, $btnReplayInstall, $btnGameDir, $btnModRemove, $btnReplayRemove, $lnkReplay, $lblGameDir, $txtGameDir, $btnGameDirApply, $btnLog))
+function Set-GameDirFromPath([string]$path) {
+    $path = $path.Trim().Trim('"')
+    if (-not $path) { Show-Info '게임 폴더 경로를 입력하세요.'; return }
+    if ($path -match '\.exe$') { $path = Split-Path $path -Parent }   # DawnOfWar4.exe 경로를 붙여넣어도 됨
+    $d = Resolve-GameExeDir $path
+    if (-not $d) { Show-Info "그 폴더에서 DawnOfWar4.exe 를 찾지 못했습니다.`r`n$path"; return }
     Set-GameDir $d
     $s = Get-ModSettings; $s.GameDir = $d; Save-ModSettings $s
+    $txtGameDir.Text = $d
     Update-ModState
+}
+$btnGameDirApply.Add_Click({ Set-GameDirFromPath $txtGameDir.Text })
+$txtGameDir.Add_KeyDown({ param($o, $e) if ($e.KeyCode -eq 'Enter') { $e.SuppressKeyPress = $true; Set-GameDirFromPath $txtGameDir.Text } })
+$btnLog.Add_Click({
+    if (-not $GameExeDir) { Show-Info '게임 폴더를 먼저 지정하세요.'; return }
+    $log = Join-Path $GameExeDir 'BepInEx\LogOutput.log'
+    if (Test-Path $log) { Start-Process explorer.exe "/select,`"$log`"" }
+    elseif (Test-Path (Join-Path $GameExeDir 'BepInEx')) { Start-Process explorer.exe "`"$(Join-Path $GameExeDir 'BepInEx')`""; Show-Info "아직 로그 파일이 없습니다. 모드를 설치한 뒤 게임을 한 번 켜면 생깁니다.`r`n$log" }
+    else { Show-Info "모드가 아직 설치되지 않아 로그가 없습니다.`r`n설치 후 게임을 한 번 켜면 여기에 생깁니다: $log" }
+})
+$btnGameDir.Add_Click({
+    # 파일 찾기 창: 위쪽 주소창에 게임 폴더 경로를 붙여넣고 DawnOfWar4.exe 를 고르면 됨
+    $dlg = New-Object Windows.Forms.OpenFileDialog
+    $dlg.Title = 'DawnOfWar4.exe 를 고르세요 (주소창에 게임 폴더 경로를 붙여넣어도 됩니다)'
+    $dlg.Filter = 'Dawn of War 4 (DawnOfWar4.exe)|DawnOfWar4.exe|실행 파일 (*.exe)|*.exe'
+    $dlg.CheckFileExists = $true
+    if ($GameExeDir -and (Test-Path $GameExeDir)) { $dlg.InitialDirectory = $GameExeDir }
+    if ($dlg.ShowDialog($form) -ne 'OK') { return }
+    Set-GameDirFromPath $dlg.FileName
 })
 
 $ms = Get-ModSettings
 $modFields = @{}
-$yy = 200
+$yy = 232
 foreach ($f in @(@('TargetPath', '자원창 오브젝트 경로'), @('AnchorPath', '부대창 오브젝트 경로'), @('OffsetX', '가로 보정(픽셀, +오른쪽)'), @('OffsetY', '세로 보정(픽셀, +위쪽)'))) {
     $l = New-Object Windows.Forms.Label; $l.Location = New-Object Drawing.Point(20, ($yy + 3)); $l.Size = '190,22'; $l.Text = $f[1]
     $tb = New-Object Windows.Forms.TextBox; $tb.Location = New-Object Drawing.Point(215, $yy); $tb.Size = '640,24'; $tb.Text = [string]$ms[$f[0]]
@@ -782,13 +940,39 @@ function Read-ModForm {
     return $s
 }
 
+# 오래 걸리는 작업 중에는 버튼을 잠그고 상태 줄에 진행 상황 표시
+$ModButtons = @($btnAllInstall, $btnModInstall, $btnReplayInstall, $btnModRemove, $btnReplayRemove, $btnGameDir)
+$ShowProgress = { param($t) $lblModState.Text = $t; [Windows.Forms.Application]::DoEvents() }
+function Invoke-ModJob([scriptblock]$job) {
+    foreach ($b in $ModButtons) { $b.Enabled = $false }
+    $form.Cursor = 'WaitCursor'; [Windows.Forms.Application]::DoEvents()
+    try { & $job } catch { Show-Info "오류: $_" }
+    finally { foreach ($b in $ModButtons) { $b.Enabled = $true }; $form.Cursor = 'Default'; Update-ModState }
+}
+$btnAllInstall.Add_Click({
+    if (-not (Ask-YesNo "게임 폴더에 리플레이/관전 플러그인(공식 사이트에서 최신판을 받음)과 HUD 패치를 설치할까요?`r`n멀티플레이 파일 검사에 걸리지 않는다고 보장할 수 없습니다.")) { return }
+    Invoke-ModJob {
+        $rv = Install-Replay $ShowProgress
+        & $ShowProgress 'HUD 패치 설치 중...'
+        Save-ModSettings (Read-ModForm); Install-Mod
+        Show-Info "설치했습니다.`r`n리플레이/관전 플러그인 $rv + HUD 패치`r`n`r`n게임을 실행하면 적용됩니다. 처음 한 번은 모드 로더 준비로 1~5분 더 걸릴 수 있습니다."
+    }
+})
 $btnModInstall.Add_Click({
-    if (-not (Ask-YesNo "게임 폴더에 BepInEx 모드 로더와 자원창 패치를 설치할까요?`r`n멀티플레이 파일 검사에 걸리지 않는다고 보장할 수 없습니다.")) { return }
-    try { Save-ModSettings (Read-ModForm); Install-Mod; Update-ModState; Show-Info '설치했습니다. 게임을 실행하면 적용됩니다.' } catch { Show-Info "오류: $_" }
+    if (-not (Ask-YesNo "게임 폴더에 BepInEx 모드 로더와 HUD 패치를 설치할까요?`r`n멀티플레이 파일 검사에 걸리지 않는다고 보장할 수 없습니다.")) { return }
+    Invoke-ModJob { Save-ModSettings (Read-ModForm); Install-Mod; Show-Info '설치했습니다. 게임을 실행하면 적용됩니다.' }
+})
+$btnReplayInstall.Add_Click({
+    if (-not (Ask-YesNo "리플레이/관전 플러그인을 공식 사이트($ReplayPage)에서 최신판으로 받아 설치할까요?")) { return }
+    Invoke-ModJob { $rv = Install-Replay $ShowProgress; Show-Info "리플레이/관전 플러그인 $rv 을(를) 설치했습니다." }
 })
 $btnModRemove.Add_Click({
-    if (-not (Ask-YesNo '게임 폴더에서 패치 파일(BepInEx, dotnet, winhttp.dll 등)을 모두 지울까요?')) { return }
-    try { Remove-Mod; Update-ModState; Show-Info '제거했습니다. 게임이 원래 상태로 실행됩니다.' } catch { Show-Info "오류: $_" }
+    if (-not (Ask-YesNo 'HUD 패치를 지울까요? (리플레이 플러그인이 없으면 모드 로더도 같이 지워 게임이 원래대로 돌아갑니다)')) { return }
+    Invoke-ModJob { Remove-Mod; Show-Info '제거했습니다.' }
+})
+$btnReplayRemove.Add_Click({
+    if (-not (Ask-YesNo "리플레이/관전 플러그인을 지울까요? (저장된 리플레이 파일은 문서\DawnOfWar4\Replays 에 그대로 남습니다)")) { return }
+    Invoke-ModJob { Remove-Replay; Show-Info '제거했습니다.' }
 })
 $btnModSave.Add_Click({
     try { Save-ModSettings (Read-ModForm); Show-Info '저장했습니다.' } catch { Show-Info "오류: $_" }

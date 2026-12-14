@@ -32,6 +32,7 @@ namespace DoW4ResourceBarMover
         internal static ConfigEntry<string> SidePath;
         internal static ConfigEntry<float> SideGap;
         internal static ConfigFile Cfg;
+        internal static ConfigEntry<bool> ReplayKorean;
 
         public override void Initialize()
         {
@@ -53,6 +54,7 @@ namespace DoW4ResourceBarMover
             AutoCollapse = Config.Bind("Keys", "AutoCollapseBuildMenu", true, "일꾼 건설 메뉴를 배치/취소 후 자동으로 접음");
             BuildKeyPriority = Config.Bind("Keys", "BuildMenuPriority", true, "B 건설 메뉴가 열려 있을 때 건설 단축키와 겹치는 유닛 명령 단축키를 잠시 끔");
             SideGap = Config.Bind("Side", "Gap", 8f, "부대창과 정보창 사이 간격(픽셀)");
+            ReplayKorean = Config.Bind("Replay", "Korean", true, "리플레이 플러그인(Dow4Replays)이 있을 때 그 플러그인의 유닛·건물·연구·업그레이드 이름과 설명을 게임의 한국어 번역으로 표시. 끄면 영어 원본으로 되돌림");
             var th = new Thread(Boot) { IsBackground = true, Name = "ResourceBarMover" };
             th.Start();
         }
@@ -70,6 +72,7 @@ namespace DoW4ResourceBarMover
                 if (DumpOnStart.Value) Il2Cpp.DumpClasses(new[] { "ResourceBar", "SquadBar", "UnitBar", "Hud", "HUD", "Reserve" });
                 try { BuildMenuApi.Scan(); } catch (Exception e) { L.LogWarning("건설 메뉴 클래스 검색 실패: " + e.Message); }
                 FrameHook.Install();
+                try { ReplayKo.Boot(); } catch (Exception e) { L.LogWarning("리플레이 이름표 준비 실패: " + e.Message); }
                 L.LogInfo("ResourceBarMover 준비 완료. 게임 중 Ctrl+F10 을 누르면 UI 구조를 BepInEx\\ui_dump.txt 에 저장합니다.");
             }
             catch (Exception e) { L.LogError("초기화 실패: " + e); }
@@ -157,10 +160,12 @@ namespace DoW4ResourceBarMover
                 Safe("부대창", () => Grid.Tick(_frame));
                 Safe("정보창", () => SidePanel.Tick(_frame));
                 if (Plugin.Enabled.Value) Safe("자원창", () => Mover.Tick(_frame));
+                Safe("리플레이HUD", () => ReplayHudSync.Tick(_frame));
                 Safe("건설키", () => BuildKeys.Tick(_frame));
                 Safe("메뉴접기", () => BuildMenuAuto.Tick(_frame));
             Safe("워기어키", () => WargearKeys.Tick(_frame));
             Safe("매치유형", () => MatchTypes.Tick(_frame));
+                ReplayKo.Tick(_frame);
                 // 게임 레이아웃이 창을 원래 자리로 되돌린 상태로 마스크 잘림(Cull)을 계산해 두므로, 우리가 다시 옮긴 뒤 잘림을 한 번 더 계산(마우스오버 때 내용이 사라지는 깜빡임 방지)
                 Safe("잘림", () => U.Recull());
                 Diag.Report(_frame);
@@ -320,6 +325,7 @@ namespace DoW4ResourceBarMover
             var np = U.FindTransform(rp);
             if (np == IntPtr.Zero) { var ub = U.Parent(_anchor); np = ub == IntPtr.Zero ? IntPtr.Zero : U.Parent(ub); rp = U.PathOf(np); }
             if (np == IntPtr.Zero || U.Parent(_target) == np) return;
+            ReplayHudSync.Track(_target, np);
             U.SetParent(_target, np);
             Plugin.L.LogInfo("자원창을 " + rp + " 밑으로 옮김");
         }
@@ -348,6 +354,48 @@ namespace DoW4ResourceBarMover
             var leaf = tp.Substring(tp.LastIndexOf('/') + 1);
             return U.FindTransform(rp + "/" + leaf);
         }
+    }
+
+    // 리플레이 플러그인(Dow4Replays / Dow4Observer)이 있을 때만: 그 플러그인은 F7 로 게임 HUD 를 끌 때 HUD 바로 밑의 'ResourceBar' 를 끔.
+    // 우리는 자원 칸(Resources)을 ResourceBar 밖(HUD 바로 밑)으로 옮겨 두므로 그대로 남음 -> 원래 있던 ResourceBar 가 꺼지면 같이 끄고, 켜지면 다시 켬.
+    static unsafe class ReplayHudSync
+    {
+        static IntPtr _res, _bar;   // 옮긴 자원 칸, 원래 속해 있던 HUD 바로 밑 창(ResourceBar)
+        static bool _hid;
+        static int _present = -1;
+        static bool Present => _present >= 0 ? _present == 1 : (_present = ReplayKo.PluginPresent() ? 1 : 0) == 1;
+
+        // 옮기기 직전에 호출: 원래 부모를 따라 올라가 새 부모(np) 바로 밑의 창을 기억
+        public static void Track(IntPtr target, IntPtr np)
+        {
+            if (!Present) return;
+            IntPtr cur = U.Parent(target), up = cur == IntPtr.Zero ? IntPtr.Zero : U.Parent(cur); int guard = 0;
+            while (up != IntPtr.Zero && up != np && guard++ < 20) { cur = up; up = U.Parent(cur); }
+            if (up != np || cur == IntPtr.Zero) return;
+            if (_hid && U.Alive(_res) && _res != target) SetActive(_res, true);
+            _res = target; _bar = cur; _hid = false;
+            Plugin.L.LogInfo("리플레이 HUD 연동: " + U.Name(_bar) + " 꺼지면 자원창도 숨김");
+        }
+
+        public static void Tick(int frame)
+        {
+            if (_res == IntPtr.Zero || frame % 5 != 0 || !Present) return;
+            if (!U.Alive(_res)) { _res = _bar = IntPtr.Zero; _hid = false; return; }
+            bool barOff = U.Alive(_bar) && !U.ActiveSelf(_bar);
+            if (barOff && !_hid) { if (U.ActiveSelf(_res)) { SetActive(_res, false); _hid = true; } }
+            else if (!barOff && _hid) { SetActive(_res, true); _hid = false; }
+            if (!U.Alive(_bar)) _bar = IntPtr.Zero;
+        }
+
+        static void SetActive(IntPtr tr, bool on)
+        {
+            var go = Il2Cpp.Invoke(_goM != IntPtr.Zero ? _goM : (_goM = Il2Cpp.Method(Il2Cpp.Class("UnityEngine", "Component"), "get_gameObject", 0)), tr);
+            if (go == IntPtr.Zero) return;
+            if (_saM == IntPtr.Zero) _saM = Il2Cpp.Method(Il2Cpp.Class("UnityEngine", "GameObject"), "SetActive", 1);
+            byte b = (byte)(on ? 1 : 0);
+            Il2Cpp.Invoke(_saM, go, (IntPtr)(&b));
+        }
+        static IntPtr _goM, _saM;
     }
 
     // 부대창 칸을 N열 여러 줄로 배치 (카드 크기 유지, 부대창 테두리는 위로 늘림)
@@ -570,6 +618,9 @@ namespace DoW4ResourceBarMover
                 {
                     var cont = U.Child(grp, c);
                     if (!U.ActiveInHierarchy(cont)) continue;
+                    // 묶음 안에는 칸 상자(CardContainer / EmptyUnitCardContainer) 말고도 배경(BG)·번호표(NumberFrame)가 있음.
+                    // 예전엔 번호표 글자까지 칸으로 세어 부대 지정(Ctrl+숫자)을 쓰면 칸 사이에 빈자리·줄무늬가 끼고 계속 깜빡였음
+                    if (!U.Name(cont).Contains("CardContainer")) continue;
                     int ns = U.ChildCount(cont);
                     for (int s = 0; s < ns; s++)
                     {
@@ -1610,6 +1661,724 @@ namespace DoW4ResourceBarMover
             return changed;
         }
     }
+
+    // 리플레이 플러그인(Dow4Replays / Dow4Observer)이 있을 때만: 플러그인이 쓰는 영어 이름표(observer/*.tsv)를 게임의 한국어 번역으로 바꿔 둠.
+    // 게임이 이미 불러 둔 번역표(현재 언어 + 영어 예비 언어)를 시작할 때 한 번 읽어, 영어 문장이 같은 항목의 한국어로 바꿈.
+    // 바꾼 파일과 게임 버전을 기억해 두고, 플러그인 업데이트·게임 업데이트로 영어 파일이 새로 생겼을 때만 다시 만듦.
+    // 무거운 작업은 별도 스레드에서 한 번만 하므로 대전·리플레이 중 프레임에는 영향 없음.
+    static unsafe class ReplayKo
+    {
+        const string GA = "GameAssembly";
+        [DllImport(GA)] static extern IntPtr il2cpp_thread_attach(IntPtr domain);
+        [DllImport(GA)] static extern void il2cpp_thread_detach(IntPtr thread);
+        [DllImport(GA)] static extern IntPtr il2cpp_domain_get();
+        [DllImport(GA)] static extern int il2cpp_array_element_size(IntPtr arrayClass);
+        [DllImport(GA)] static extern IntPtr il2cpp_class_get_element_class(IntPtr k);
+
+        static readonly string[] Files = { "unit_names.tsv", "game_names.tsv", "research_names.tsv", "upgrade_names.tsv", "descriptions.tsv" };
+        static string Obs => Path.Combine(Paths.BepInExRootPath, "observer");
+        static string KoDir => Path.Combine(Obs, "ko");
+        static string EnDir => Path.Combine(KoDir, "en");
+        static string StatePath => Path.Combine(KoDir, "state.txt");
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        delegate IntPtr Localize4(IntPtr self, IntPtr key, IntPtr fallback, IntPtr repl, IntPtr mi);
+        static Localize4 _hook, _orig;
+        static INativeDetour _detour;
+        static IntPtr _svc;
+        static bool _pending, _started, _needTsv;
+        static string _gameVer = "";
+
+        public static bool PluginPresent()
+        {
+            try
+            {
+                var dir = Paths.PluginPath;
+                if (!Directory.Exists(dir)) return false;
+                return Directory.GetFiles(dir, "Dow4Replays.dll", SearchOption.AllDirectories).Length > 0
+                    || Directory.GetFiles(dir, "Dow4Observer.dll", SearchOption.AllDirectories).Length > 0;
+            }
+            catch { return false; }
+        }
+
+        static string Sha(string path)
+        {
+            using var s = System.Security.Cryptography.SHA256.Create();
+            return Convert.ToHexString(s.ComputeHash(File.ReadAllBytes(path)));
+        }
+        static Dictionary<string, string> LoadState()
+        {
+            var d = new Dictionary<string, string>();
+            try { if (File.Exists(StatePath)) foreach (var l in File.ReadAllLines(StatePath)) { var p = l.Split('\t'); if (p.Length == 2) d[p[0]] = p[1]; } } catch { }
+            return d;
+        }
+
+        // 원래 영어 파일로 되돌림(기능을 끈 경우)
+        static void Restore()
+        {
+            if (!Directory.Exists(EnDir)) return;
+            foreach (var f in Files) { var b = Path.Combine(EnDir, f); if (File.Exists(b)) File.Copy(b, Path.Combine(Obs, f), true); }
+            try { Directory.Delete(KoDir, true); } catch { }
+            Plugin.L.LogInfo("리플레이 이름표: 영어 원본으로 되돌림");
+        }
+
+        public static void Boot()
+        {
+            if (!PluginPresent()) { Plugin.L.LogInfo("리플레이 플러그인 없음: 리플레이 한국어 이름표 기능은 쓰지 않음"); return; }
+            // 리플레이 하단 HUD 스트라타젬 아이콘 설명창(한국어 끄기와 상관없이 사용)
+            try { StratTip.Install(); } catch (Exception e) { Plugin.L.LogWarning("스트라타젬 설명창 준비 실패: " + e.Message); }
+            if (!Plugin.ReplayKorean.Value) { Restore(); return; }
+            if (!Directory.Exists(Obs)) { Plugin.L.LogInfo("리플레이 플러그인 데이터 폴더가 아직 없음: 다음 실행 때 적용"); return; }
+            Directory.CreateDirectory(EnDir);
+            try { var v = Path.Combine(Obs, "game_version.txt"); if (File.Exists(v)) _gameVer = File.ReadAllText(v).Trim(); } catch { }
+            var st = LoadState();
+            bool need = !st.TryGetValue("game", out var g) || g != _gameVer;
+            foreach (var f in Files)
+            {
+                var cur = Path.Combine(Obs, f);
+                if (!File.Exists(cur)) continue;
+                // 지금 파일이 우리가 만든 한국어 파일이 아니면 = 플러그인이 새로 깐 영어 원본 -> 원본으로 보관하고 다시 만듦
+                if (!st.TryGetValue(f, out var h) || h != Sha(cur)) { File.Copy(cur, Path.Combine(EnDir, f), true); need = true; }
+            }
+            _needTsv = need;
+            if (!need) Plugin.L.LogInfo("리플레이 이름표: 이미 한국어로 바뀌어 있음");
+            // 플러그인 화면 글자(정보창 항목 이름 등)도 한국어로: 글자 그리는 함수에 번역을 끼움
+            try { ReplayUiKo.Install(); } catch (Exception e) { Plugin.L.LogWarning("리플레이 화면 글자 번역 준비 실패: " + e.Message); }
+
+            var k = Il2Cpp.Class("KingArt.Localization.Internal", "LocalizationService");
+            var m = k == IntPtr.Zero ? IntPtr.Zero : Il2Cpp.Method(k, "Localize", 3);
+            if (m == IntPtr.Zero) { Plugin.L.LogWarning("리플레이 이름표: 게임 번역 서비스를 찾지 못함"); return; }
+            _hook = OnLocalize;
+            _detour = INativeDetour.CreateAndApply(*(IntPtr*)m, _hook, out _orig);
+            _pending = true;
+            Plugin.L.LogInfo("리플레이 이름표: 게임 번역표를 읽을 준비 완료");
+        }
+
+        static IntPtr OnLocalize(IntPtr self, IntPtr key, IntPtr fallback, IntPtr repl, IntPtr mi)
+        {
+            if (_svc == IntPtr.Zero && self != IntPtr.Zero) _svc = self;
+            return _orig(self, key, fallback, repl, mi);
+        }
+
+        // 프레임마다: 대기 중이 아니면 바로 끝(비용 없음)
+        public static void Tick(int frame)
+        {
+            if (!_pending || _started || _svc == IntPtr.Zero) return;
+            _started = true; _pending = false;
+            try { _detour?.Dispose(); } catch { }
+            _detour = null;
+            new Thread(Build) { IsBackground = true, Name = "ReplayKo" }.Start();
+        }
+
+        // ---- il2cpp 객체 읽기 ----
+        static int FieldOff(IntPtr klass, string name)
+        {
+            for (var k = klass; k != IntPtr.Zero; k = Il2Cpp.il2cpp_class_get_parent(k))
+            {
+                IntPtr it = IntPtr.Zero, f;
+                while ((f = Il2Cpp.il2cpp_class_get_fields(k, ref it)) != IntPtr.Zero)
+                    if (Marshal.PtrToStringUTF8(Il2Cpp.il2cpp_field_get_name(f)) == name) return Il2Cpp.il2cpp_field_get_offset(f);
+            }
+            return -1;
+        }
+        static IntPtr Ptr(IntPtr obj, params string[] names)
+        {
+            if (obj == IntPtr.Zero) return IntPtr.Zero;
+            var k = Il2Cpp.il2cpp_object_get_class(obj);
+            foreach (var n in names) { int o = FieldOff(k, n); if (o >= 0) return *(IntPtr*)((byte*)obj + o); }
+            return IntPtr.Zero;
+        }
+        static string LangId(IntPtr info) => info == IntPtr.Zero ? "?" : Il2Cpp.ReadStr(Ptr(info, "LanguageId"));
+
+        // Dictionary<string, LocalizedTextData> -> 키, 문장
+        static Dictionary<string, string> ReadTable(IntPtr dict)
+        {
+            var res = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (dict == IntPtr.Zero) return res;
+            var dk = Il2Cpp.il2cpp_object_get_class(dict);
+            int oe = FieldOff(dk, "_entries"); if (oe < 0) oe = FieldOff(dk, "entries");
+            int oc = FieldOff(dk, "_count"); if (oc < 0) oc = FieldOff(dk, "count");
+            if (oe < 0 || oc < 0) throw new Exception("사전 구조를 알 수 없음");
+            var arr = *(IntPtr*)((byte*)dict + oe);
+            int count = *(int*)((byte*)dict + oc);
+            if (arr == IntPtr.Zero) return res;
+            var ak = Il2Cpp.il2cpp_object_get_class(arr);
+            int size = il2cpp_array_element_size(ak);
+            var ek = il2cpp_class_get_element_class(ak);
+            int ok = FieldOff(ek, "key") - 16, ov = FieldOff(ek, "value") - 16; // 값 형식 필드 위치에는 객체 머리(16바이트)가 포함됨
+            if (ok < 0 || ov < 0) { ok = 8; ov = 16; }
+            int n = Math.Min(count, Il2Cpp.ArrayLength(arr));
+            int textOff = -1;
+            byte* data = (byte*)arr + Il2Cpp.ArrayDataOffset;
+            for (int i = 0; i < n; i++)
+            {
+                byte* e = data + (long)i * size;
+                var key = *(IntPtr*)(e + ok); var val = *(IntPtr*)(e + ov);
+                if (key == IntPtr.Zero || val == IntPtr.Zero) continue;
+                if (textOff < 0) textOff = FieldOff(Il2Cpp.il2cpp_object_get_class(val), "LocalizedText");
+                if (textOff < 0) break;
+                var s = *(IntPtr*)((byte*)val + textOff);
+                if (s != IntPtr.Zero) res[Il2Cpp.ReadStr(key)] = Il2Cpp.ReadStr(s);
+            }
+            return res;
+        }
+
+        // ---- 영어 -> 한국어 대응 ----
+        static readonly System.Text.RegularExpressions.Regex Tag = new(@"<[^<>]{1,40}>"), Ws = new(@"\s+"), Ph = new(@"\{[^{}]{1,30}\}");
+        static string Norm(string s) => Ws.Replace(Tag.Replace(s.Replace("\\n", "\n"), ""), " ").Trim();
+        static string Out(string s) => Tag.Replace(s, "").Replace("\r", "").Replace("\t", " ").Trim().Replace("\n", "\\n");
+
+        sealed class Tpl { public System.Text.RegularExpressions.Regex Re; public string Lit; public List<string> Names; public string Key; }
+
+        // 같은 영어 문장을 가진 키가 여럿이면 식별자(id)의 단어와 가장 많이 겹치는 키를 고름
+        internal static string PickKey(string id, List<string> keys)
+        {
+            if (keys.Count == 1) return keys[0];
+            var tokens = id.ToLowerInvariant().Split('_');
+            string best = keys[0]; int bs = -1;
+            foreach (var k in keys)
+            {
+                var lk = k.ToLowerInvariant(); int s = 0;
+                foreach (var t in tokens) if (t.Length > 1 && lk.Contains(t)) s += t.Length;
+                if (s > bs || (s == bs && k.Length < best.Length)) { bs = s; best = k; }
+            }
+            return best;
+        }
+
+        static void Build()
+        {
+            IntPtr th = IntPtr.Zero;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                th = il2cpp_thread_attach(il2cpp_domain_get());
+                var tm = Ptr(_svc, "_textManager");
+                var ko = ReadTable(Ptr(tm, "_baseTable"));
+                var en = ReadTable(Ptr(tm, "_fallbackTable"));
+                string cur = LangId(Ptr(tm, "_currentLang")), fb = LangId(Ptr(_svc, "<FallbackTextLanguage>k__BackingField"));
+                Plugin.L.LogInfo($"리플레이 이름표: 게임 번역표 읽음 (현재 {cur} {ko.Count}개, 예비 {fb} {en.Count}개)");
+                if (ko.Count == 0 || en.Count == 0) { Plugin.L.LogWarning("리플레이 이름표: 번역표가 비어 있어 건너뜀"); return; }
+                if (cur.StartsWith("en", StringComparison.OrdinalIgnoreCase)) { Plugin.L.LogInfo("리플레이 이름표: 게임 언어가 영어라 바꾸지 않음"); return; }
+
+                // 영어 문장 -> 키 목록, 빈칸({0} 등)이 있는 영어 문장은 틀로 따로 모음
+                var byEn = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+                var tpls = new List<Tpl>();
+                foreach (var kv in en)
+                {
+                    if (!ko.TryGetValue(kv.Key, out var kt) || string.IsNullOrWhiteSpace(kt)) continue;
+                    var ne = Norm(kv.Value);
+                    if (ne.Length == 0) continue;
+                    if (!byEn.TryGetValue(ne, out var l)) byEn[ne] = l = new List<string>();
+                    l.Add(kv.Key);
+                    if (ne.IndexOf('{') >= 0)
+                    {
+                        var ms = Ph.Matches(ne);
+                        if (ms.Count == 0) continue;
+                        var names = new List<string>(); var pat = new StringBuilder("^"); int at = 0; string lit = "";
+                        foreach (System.Text.RegularExpressions.Match m in ms)
+                        {
+                            var part = ne.Substring(at, m.Index - at); if (part.Length > lit.Length) lit = part;
+                            pat.Append(System.Text.RegularExpressions.Regex.Escape(part)).Append("(.+?)");
+                            names.Add(m.Value); at = m.Index + m.Length;
+                        }
+                        var tail = ne.Substring(at); if (tail.Length > lit.Length) lit = tail;
+                        pat.Append(System.Text.RegularExpressions.Regex.Escape(tail)).Append('$');
+                        if (lit.Trim().Length >= 6) tpls.Add(new Tpl { Re = new System.Text.RegularExpressions.Regex(pat.ToString(), System.Text.RegularExpressions.RegexOptions.IgnoreCase), Lit = lit, Names = names, Key = kv.Key });
+                    }
+                }
+
+                // 화면 글자 번역용: 영어 문장 -> 한국어 (게임 공식 번역)
+                var loca = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (var kv in byEn) { var kt = ko[kv.Value[0]]; if (!string.IsNullOrWhiteSpace(kt)) loca[kv.Key] = Tag.Replace(kt, "").Replace("\r", "").Trim(); }
+                ReplayUiKo.SetLoca(loca);
+                try { StratTip.BuildTexts(ko, en, byEn, EnDir, Obs, KoDir); } catch (Exception e) { Plugin.L.LogWarning("스트라타젬 설명 준비 실패: " + e.Message); }
+                if (!_needTsv) { Plugin.L.LogInfo($"리플레이 화면 글자: 게임 번역 {loca.Count}개 준비 ({sw.ElapsedMilliseconds}ms)"); return; }
+
+                string Pick(string id, List<string> keys) => PickKey(id, keys);
+                string Tr(string id, string eng)
+                {
+                    var n = Norm(eng);
+                    if (n.Length == 0) return null;
+                    if (byEn.TryGetValue(n, out var keys)) return Out(ko[Pick(id, keys)]);
+                    foreach (var t in tpls)
+                    {
+                        if (n.IndexOf(t.Lit, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                        var m = t.Re.Match(n); if (!m.Success) continue;
+                        var kt = Norm(ko[t.Key]);
+                        for (int i = 0; i < t.Names.Count; i++) kt = kt.Replace(t.Names[i], m.Groups[i + 1].Value);
+                        if (Ph.IsMatch(kt)) continue;
+                        return Out(kt);
+                    }
+                    return null;
+                }
+
+                var state = new List<string> { "game\t" + _gameVer, "lang\t" + cur };
+                var miss = new StringBuilder();
+                var report = new List<string>();
+                foreach (var f in Files)
+                {
+                    var src = Path.Combine(EnDir, f);
+                    if (!File.Exists(src)) continue;
+                    var lines = File.ReadAllLines(src);
+                    int done = 0, total = 0;
+                    for (int i = 0; i < lines.Length; i++)
+                    {
+                        var p = lines[i].Split('\t');
+                        if (p.Length != 2) continue;
+                        total++;
+                        var k = Tr(p[0], p[1]);
+                        if (string.IsNullOrEmpty(k)) { miss.Append(f).Append('\t').Append(p[0]).Append('\t').AppendLine(p[1]); continue; }
+                        lines[i] = p[0] + "\t" + k; done++;
+                    }
+                    var dst = Path.Combine(Obs, f); var tmp = dst + ".tmp";
+                    File.WriteAllLines(tmp, lines, new UTF8Encoding(false));
+                    File.Move(tmp, dst, true);
+                    state.Add(f + "\t" + Sha(dst));
+                    report.Add($"{f} {done}/{total}");
+                }
+                File.WriteAllLines(StatePath, state);
+                File.WriteAllText(Path.Combine(KoDir, "untranslated.txt"), miss.ToString(), new UTF8Encoding(false));
+                Plugin.L.LogInfo($"리플레이 이름표 한국어로 바꿈 ({sw.ElapsedMilliseconds}ms): " + string.Join(", ", report));
+            }
+            catch (Exception e) { Plugin.L.LogError("리플레이 이름표 만들기 실패: " + e); }
+            finally { if (th != IntPtr.Zero) try { il2cpp_thread_detach(th); } catch { } }
+        }
+    }
+
+    // 리플레이 플러그인 화면(F6 정보창, 통계·연구·이벤트 창 등)의 영어 글자를 한국어로 바꿔 그리게 함.
+    // 플러그인 파일은 건드리지 않고, 실행 중 플러그인의 글자 그리기 함수(Hud.Text) 앞에 번역을 끼움.
+    // 같은 글자는 한 번 번역한 결과를 기억해 두므로 매 프레임 비용은 사전 조회 한 번뿐.
+    static class ReplayUiKo
+    {
+        static HarmonyLib.Harmony _h;
+        static bool _done;
+        static volatile Dictionary<string, string> _loca;
+        static readonly Dictionary<string, string> _cache = new(StringComparer.Ordinal);
+        static volatile bool _flush;
+
+        // 플러그인 고유 문구(정확히 같은 글자일 때)
+        static readonly Dictionary<string, string> Exact = new(StringComparer.Ordinal)
+        {
+            ["Armour"] = "방어력", ["Invuln save"] = "불굴 보호", ["Armour pen"] = "방어 관통", ["Armour pen."] = "방어 관통",
+            ["Contempt"] = "경멸", ["Speed"] = "속도", ["Cost"] = "비용", ["No rank"] = "등급 없음",
+            ["WEAPONS"] = "무기", ["DPS"] = "초당 피해", ["AP"] = "관통", ["RANGE"] = "사거리",
+            ["Ranged"] = "원거리", ["Melee"] = "근접", ["melee"] = "근접", ["blast"] = "범위",
+            ["DAMAGE VS"] = "대상별 피해", ["Damage vs"] = "대상별 피해",
+            ["Light"] = "경장갑", ["Heavy"] = "중장갑", ["Vehicle"] = "차량", ["Building"] = "건물",
+            ["UPGRADES"] = "업그레이드", ["Upgrades"] = "업그레이드", ["none"] = "없음", ["  (in progress)"] = "  (진행 중)",
+            ["Owner"] = "소유자", ["Models"] = "병력 수", ["Health"] = "체력", ["Veterancy"] = "숙련도", ["Doing"] = "행동", ["Role"] = "역할",
+            ["hover · click to pin · F6 hide"] = "마우스 올림 · 클릭해 고정 · F6 숨기기",
+            ["pinned · click ground to clear · F6 hide"] = "고정됨 · 땅 클릭해 해제 · F6 숨기기",
+            ["[+] click to open"] = "[+] 클릭해 열기",
+            ["Match stats"] = "경기 통계", ["F4 hide"] = "F4 숨기기", ["Research"] = "연구", ["F5 hide"] = "F5 숨기기",
+            ["Events"] = "이벤트", ["click to look · F3 hide"] = "클릭해 보기 · F3 숨기기",
+            ["Replay controls"] = "리플레이 조작", ["F10 close · F9 observer bar"] = "F10 닫기 · F9 관전 막대",
+            ["Army value killed"] = "처치한 병력 가치", ["Army value lost"] = "잃은 병력 가치", ["Army value"] = "병력 가치", ["Army"] = "병력",
+            ["Banked"] = "보유 자원", ["Bleed (squad lived)"] = "증원 소모 (분대 생존)", ["Buildings destroyed"] = "파괴한 건물", ["Buildings"] = "건물",
+            ["Combat"] = "전투", ["Damage dealt"] = "입힌 피해", ["Earned in total"] = "총 획득", ["Economy"] = "경제",
+            ["Models lost"] = "잃은 병력", ["Models reinforced"] = "증원한 병력", ["Points held"] = "점령 지점",
+            ["Power /min"] = "전력 /분", ["Requisition /min"] = "징발 /분", ["Production"] = "생산", ["Research done"] = "완료한 연구",
+            ["Spent in total"] = "총 사용", ["Squads on the field"] = "전장의 분대", ["Squads produced"] = "생산한 분대",
+            ["Units killed"] = "처치한 유닛", ["Units lost"] = "잃은 유닛", ["Units"] = "유닛", ["Team"] = "팀",
+            ["nothing in production"] = "생산 중인 것 없음", ["nothing researched yet"] = "아직 연구 없음", ["no units"] = "유닛 없음",
+            ["Camera: free (click to follow recording)"] = "카메라: 자유 (클릭해 녹화 시점 따라가기)",
+            ["Camera: recorded (click for free camera)"] = "카메라: 녹화 시점 (클릭해 자유 카메라)",
+            ["Fog: off"] = "전장의 안개: 끔", ["Fog: on"] = "전장의 안개: 켬", ["Pause"] = "일시정지", ["Play"] = "재생",
+            ["Faster"] = "빠르게", ["Slower"] = "느리게", ["View as"] = "시점", ["paused"] = "일시정지됨",
+            ["Watch"] = "보기", ["Close"] = "닫기", ["Refresh"] = "새로고침", ["Download"] = "받기", ["My replays"] = "내 리플레이",
+            ["Shared online"] = "온라인 공유", ["Save match"] = "경기 저장", ["Map"] = "맵", ["Players"] = "플레이어", ["Played"] = "날짜",
+            ["Length"] = "길이", ["Notes"] = "메모", ["Newer"] = "최신", ["Older"] = "이전", ["< Newer"] = "< 최신", ["Older >"] = "이전 >",
+            ["Search players or maps"] = "플레이어나 맵 검색", ["Downloads go to your Replays folder"] = "받은 파일은 Replays 폴더에 저장됩니다",
+            ["reading..."] = "읽는 중...", ["Up"] = "위", ["Down"] = "아래",
+            ["Space Marines"] = "스페이스 마린", ["Orks"] = "오크", ["Necrons"] = "네크론", ["Adeptus Mechanicus"] = "아뎁투스 메카니쿠스", ["Imperial Guard"] = "제국 근위대",
+        };
+        static readonly (System.Text.RegularExpressions.Regex re, string ko)[] Patterns =
+        {
+            (new(@"^Rank (\d+)(\s+max)?$"), "$1등급$2"),
+            (new(@"^(Ranged|Melee) (\d+)$"), "$1 $2"),
+            (new(@"^rank (\d+)\s+\(max\)$"), "$1등급 (최대)"),
+            (new(@"^Player (\d+)$"), "플레이어 $1"),
+            (new(@"^lost (\d+) squads$"), "분대 $1개 잃음"),
+            (new(@"^\+(\d+) queued$"), "+$1 대기"),
+        };
+        static readonly System.Text.RegularExpressions.Regex Seg = new(@"(<[^<>]{1,40}>)"), Ws = new(@"\s+"), Lead = new(@"^(lost|built|took|started|used|researched|captured) (.+)$");
+        static readonly Dictionary<string, string> Verb = new() { ["lost"] = "잃음", ["built"] = "건설", ["took"] = "점령", ["started"] = "건설 시작", ["used"] = "사용", ["researched"] = "연구", ["captured"] = "점령" };
+
+        public static void SetLoca(Dictionary<string, string> m) { _loca = m; _flush = true; }
+
+        public static void Install()
+        {
+            if (_done) return;
+            foreach (var a in AppDomain.CurrentDomain.GetAssemblies()) if (TryPatch(a)) return;
+            AppDomain.CurrentDomain.AssemblyLoad += (_, e) => { try { TryPatch(e.LoadedAssembly); } catch (Exception ex) { Plugin.L.LogWarning("리플레이 화면 글자 번역 실패: " + ex.Message); } };
+        }
+
+        static bool TryPatch(System.Reflection.Assembly a)
+        {
+            // 리플레이 플러그인은 0.6.0 부터 이름이 Dow4Replays -> Dow4Observer 로 바뀜: 둘 다 받음
+            var an = a.GetName().Name;
+            if (_done || (an != "Dow4Replays" && an != "Dow4Observer")) return false;
+            var hud = a.GetType("Dow4Observer.Hud");
+            if (hud == null) { try { foreach (var t in a.GetTypes()) if (t.Name == "Hud") { hud = t; break; } } catch { } }
+            System.Reflection.MethodInfo text = null;
+            if (hud != null)
+                foreach (var m in hud.GetMethods(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public))
+                {
+                    var ps = m.GetParameters();
+                    if (m.Name == "Text" && ps.Length == 3 && ps[1].ParameterType == typeof(string)) { text = m; break; }
+                }
+            if (text == null) { Plugin.L.LogWarning("리플레이 화면 글자: 플러그인의 글자 그리기 함수를 찾지 못함(플러그인 버전이 바뀐 듯)"); _done = true; return true; }
+            _h = new HarmonyLib.Harmony("seo.dow4.replayko");
+            _h.Patch(text, prefix: new HarmonyLib.HarmonyMethod(typeof(ReplayUiKo).GetMethod(nameof(Prefix), System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)));
+            _done = true;
+            Plugin.L.LogInfo("리플레이 화면 글자 한국어 번역 연결됨");
+            return true;
+        }
+
+        static void Prefix(ref string __1)
+        {
+            var s = __1;
+            if (string.IsNullOrEmpty(s)) return;
+            try
+            {
+                if (_flush) { _flush = false; _cache.Clear(); }
+                if (!_cache.TryGetValue(s, out var r))
+                {
+                    if (_cache.Count > 4000) _cache.Clear();
+                    r = Translate(s);
+                    _cache[s] = r;
+                }
+                __1 = r;
+            }
+            catch { }
+        }
+
+        static string Translate(string s)
+        {
+            var parts = Seg.Split(s);
+            bool changed = false;
+            for (int i = 0; i < parts.Length; i++)
+            {
+                var p = parts[i];
+                if (p.Length == 0 || p[0] == '<') continue;
+                int a = 0, b = p.Length;
+                while (a < b && char.IsWhiteSpace(p[a])) a++;
+                while (b > a && char.IsWhiteSpace(p[b - 1])) b--;
+                if (a == b) continue;
+                var core = p.Substring(a, b - a);
+                var t = One(core);
+                if (t != null && t != core) { parts[i] = p.Substring(0, a) + t + p.Substring(b); changed = true; }
+            }
+            return changed ? string.Concat(parts) : s;
+        }
+
+        static string One(string core)
+        {
+            if (Exact.TryGetValue(core, out var t)) return t;
+            // 창 제목 오른쪽 안내 + 접기 표시 "[-]"
+            if (core.EndsWith("[-]") && core.Length > 3) { var head = core.Substring(0, core.Length - 3).TrimEnd(); var h = One(head); return (h ?? head) + "   [-]"; }
+            var loca = _loca;
+            if (loca != null && core.Length >= 3)
+            {
+                var n = Ws.Replace(core, " ");
+                if (loca.TryGetValue(n, out t)) return t.Replace("\n", " ");
+            }
+            foreach (var (re, ko) in Patterns)
+            {
+                var m = re.Match(core);
+                if (!m.Success) continue;
+                var r = m.Result(ko);
+                return r.Replace("Ranged", "원거리").Replace("Melee", "근접").Replace(" max", " 최대");
+            }
+            var lm = Lead.Match(core);
+            if (lm.Success)
+            {
+                var name = lm.Groups[2].Value;
+                if (loca != null && loca.TryGetValue(Ws.Replace(name, " "), out t)) name = t;
+                return name + " " + Verb[lm.Groups[1].Value];
+            }
+            return null;
+        }
+    }
+
+    // 리플레이 플러그인 하단 HUD(진영별 패널 윗줄)의 스트라타젬 아이콘에 마우스를 올리면 설명창을 띄움.
+    // 플러그인 파일은 건드리지 않고, 실행 중인 플러그인 함수에 끼워 넣음:
+    //  - Ugui.FillStrip 이 아이콘 칸을 채울 때 Meters.Stratagems 결과를 받아 "어느 칸 = 어느 스트라타젬" 을 기억
+    //  - Hud.DrawTip(플러그인 자체 설명창 그리기) 직전에 마우스가 그 칸 위면 제목/본문을 넣어 플러그인 설명창으로 그리게 함
+    // 이름·설명은 게임의 공식 한국어 번역표에서 가져옴(ReplayKo 가 번역표를 읽을 때 같이 만듦).
+    static class StratTip
+    {
+        static HarmonyLib.Harmony _h;
+        static bool _done;
+        static System.Reflection.FieldInfo _fStrats, _fGlow, _fRoot, _fId, _fCost, _fCd, _fRem, _fHidden, _fTipTitle, _fTipBody;
+        static System.Reflection.PropertyInfo _pMouse;
+        static System.Reflection.MethodInfo _namesOf;
+        static System.Collections.IList _lastList;
+        static bool _inFill;
+
+        sealed class Slot { public IntPtr Tr; public string Id; public int Cost; public float Cd, Rem; }
+        static readonly Dictionary<IntPtr, Slot> _slots = new();   // 키: 칸 배경 Image 포인터
+        static volatile Dictionary<string, (string name, string desc)> _texts;
+        static readonly Dictionary<string, (string name, string desc)> _resolved = new(StringComparer.OrdinalIgnoreCase);
+        static volatile bool _textsChanged;
+        static int _errs;
+        static string _wrapIn, _wrapOut;
+
+        public static void Install()
+        {
+            if (_done) return;
+            foreach (var a in AppDomain.CurrentDomain.GetAssemblies()) if (TryPatch(a)) return;
+            AppDomain.CurrentDomain.AssemblyLoad += (_, e) => { try { TryPatch(e.LoadedAssembly); } catch (Exception ex) { Plugin.L.LogWarning("스트라타젬 설명창 연결 실패: " + ex.Message); } };
+        }
+
+        const System.Reflection.BindingFlags Any = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+
+        static bool TryPatch(System.Reflection.Assembly a)
+        {
+            var an = a.GetName().Name;
+            if (_done || (an != "Dow4Replays" && an != "Dow4Observer")) return false;
+            _done = true;
+            Type T(string n) { var t = a.GetType("Dow4Observer." + n); if (t == null) try { foreach (var x in a.GetTypes()) if (x.Name == n && !x.IsNested) { t = x; break; } } catch { } return t; }
+            var ugui = T("Ugui"); var meters = T("Meters"); var hud = T("Hud"); var names = T("Names");
+            var slotT = ugui?.GetNestedType("StratSlot", Any); var panelT = ugui?.GetNestedType("PlayerPanel", Any); var infoT = T("StratInfo");
+            var fill = ugui?.GetMethod("FillStrip", Any); var strats = meters?.GetMethod("Stratagems", Any); var draw = hud?.GetMethod("DrawTip", Any);
+            _fStrats = panelT?.GetField("Strats", Any); _fGlow = slotT?.GetField("Glow", Any); _fRoot = slotT?.GetField("Root", Any);
+            _fId = infoT?.GetField("Identifier", Any); _fCost = infoT?.GetField("Cost", Any); _fCd = infoT?.GetField("Cooldown", Any);
+            _fRem = infoT?.GetField("Remaining", Any); _fHidden = infoT?.GetField("Hidden", Any);
+            _fTipTitle = hud?.GetField("tipTitle", Any); _fTipBody = hud?.GetField("tipBody", Any); _pMouse = hud?.GetProperty("Mouse", Any);
+            _namesOf = names?.GetMethod("Of", Any);
+            if (fill == null || strats == null || draw == null || _fStrats == null || _fGlow == null || _fId == null || _fHidden == null || _fTipTitle == null || _fTipBody == null || _pMouse == null)
+            {
+                Plugin.L.LogWarning("스트라타젬 설명창: 리플레이 플러그인 구조가 달라 쓰지 않음(플러그인 버전이 바뀐 듯)");
+                return true;
+            }
+            _h = new HarmonyLib.Harmony("seo.dow4.strattip");
+            HarmonyLib.HarmonyMethod H(string n) => new HarmonyLib.HarmonyMethod(typeof(StratTip).GetMethod(n, Any));
+            _h.Patch(fill, prefix: H(nameof(FillPre)), postfix: H(nameof(FillPost)));
+            _h.Patch(strats, postfix: H(nameof(StratsPost)));
+            _h.Patch(draw, prefix: H(nameof(TipPre)));
+            Plugin.L.LogInfo("리플레이 스트라타젬 설명창 연결됨");
+            return true;
+        }
+
+        static void FillPre() { _inFill = true; _lastList = null; }
+        static void StratsPost(object __result) { if (_inFill) _lastList = __result as System.Collections.IList; }
+
+        // 플러그인과 같은 순서로 칸에 대응: 숨김 아닌 것만, 오른쪽 칸(0번)부터 목록의 뒤쪽
+        static void FillPost(object __1)
+        {
+            _inFill = false;
+            try
+            {
+                var list = _lastList; _lastList = null;
+                if (__1 == null || !(_fStrats.GetValue(__1) is System.Collections.IList ss)) return;
+                var shown = new List<object>();
+                if (list != null) foreach (var x in list) if (x != null && !(bool)_fHidden.GetValue(x)) shown.Add(x);
+                for (int j = 0; j < ss.Count; j++)
+                {
+                    var glow = _fGlow.GetValue(ss[j]) as Il2CppInterop.Runtime.InteropTypes.Il2CppObjectBase;
+                    if (glow == null) continue;
+                    var key = glow.Pointer;
+                    if (j >= shown.Count) { _slots.Remove(key); continue; }
+                    var info = shown[shown.Count - 1 - j];
+                    if (!_slots.TryGetValue(key, out var s)) { s = new Slot { Tr = U.TransformOf(key) }; _slots[key] = s; }
+                    s.Id = _fId.GetValue(info) as string;
+                    s.Cost = _fCost != null ? (int)_fCost.GetValue(info) : 0;
+                    s.Cd = _fCd != null ? (float)_fCd.GetValue(info) : 0;
+                    s.Rem = _fRem != null ? (float)_fRem.GetValue(info) : 0;
+                }
+                if (_slots.Count > 64) _slots.Clear();
+            }
+            catch (Exception e) { if (_errs++ < 3) Plugin.L.LogWarning("스트라타젬 칸 읽기 실패: " + e.Message); }
+        }
+
+        // 플러그인 설명창 그리기 직전: 마우스가 스트라타젬 칸 위면 설명을 넣고, 긴 본문은 창 너비에 맞게 줄바꿈
+        static void TipPre()
+        {
+            try
+            {
+                if (_slots.Count > 0 && _fTipTitle.GetValue(null) == null)
+                {
+                    var mv = _pMouse.GetValue(null);
+                    var mt = mv.GetType();
+                    float mx = Convert.ToSingle(mt.GetField("x").GetValue(mv)), my = Convert.ToSingle(mt.GetField("y").GetValue(mv));
+                    int sh = U.ScreenH();
+                    Slot hit = null; List<IntPtr> dead = null;
+                    foreach (var kv in _slots)
+                    {
+                        var s = kv.Value;
+                        if (s.Tr == IntPtr.Zero || !U.Alive(s.Tr)) { (dead ??= new()).Add(kv.Key); continue; }
+                        if (!U.ActiveInHierarchy(s.Tr)) continue;
+                        var c = U.WorldCorners(s.Tr);
+                        if (c == null) continue;
+                        // 화면 위 오버레이 캔버스: 월드 좌표 = 화면 픽셀(아래가 0). 설명창 좌표는 위가 0
+                        float x0 = c[0].x, x1 = c[2].x, top = sh - c[1].y, bot = sh - c[0].y;
+                        if (mx >= x0 && mx <= x1 && my >= top && my <= bot) { hit = s; break; }
+                    }
+                    if (dead != null) foreach (var d in dead) _slots.Remove(d);
+                    if (hit != null && !string.IsNullOrEmpty(hit.Id))
+                    {
+                        var (name, desc) = Texts(hit.Id);
+                        var body = new StringBuilder();
+                        if (!string.IsNullOrEmpty(desc)) body.Append(desc);
+                        var stat = new List<string>();
+                        if (hit.Cost > 0) stat.Add("커맨드 포인트 " + hit.Cost);
+                        if (hit.Cd > 0) stat.Add("재사용 대기시간 " + Sec(hit.Cd));
+                        if (hit.Rem > 0.05f) stat.Add("<color=#ff9a8a>남은 시간 " + Sec(hit.Rem) + "</color>");
+                        if (stat.Count > 0) { if (body.Length > 0) body.Append('\n'); body.Append("<color=#d9b35c>").Append(string.Join("   ", stat)).Append("</color>"); }
+                        _fTipTitle.SetValue(null, name);
+                        _fTipBody.SetValue(null, body.ToString());
+                    }
+                }
+                // 플러그인 설명창은 줄바꿈을 안 하므로 긴 줄을 잘라 줌(다른 설명창도 함께 좋아짐)
+                if (_fTipBody.GetValue(null) is string b && b.Length > 20)
+                {
+                    if (!ReferenceEquals(b, _wrapIn) && b != _wrapIn) { _wrapIn = b; _wrapOut = Wrap(b); }
+                    if (!ReferenceEquals(_wrapOut, b)) _fTipBody.SetValue(null, _wrapOut);
+                }
+            }
+            catch (Exception e) { if (_errs++ < 3) Plugin.L.LogWarning("스트라타젬 설명창 오류: " + e.Message); }
+        }
+
+        static string Sec(float s) => s >= 60f ? $"{(int)s / 60}분 {(int)s % 60:00}초" : $"{Math.Ceiling(s)}초";
+
+        static (string name, string desc) Texts(string id)
+        {
+            if (_textsChanged) { _textsChanged = false; _resolved.Clear(); }
+            if (_resolved.TryGetValue(id, out var r)) return r;
+            var t = _texts;
+            string name = null, desc = null;
+            if (t != null)
+            {
+                if (!t.TryGetValue(id, out var v))
+                    foreach (var kv in t) if (id.StartsWith(kv.Key, StringComparison.OrdinalIgnoreCase) || kv.Key.StartsWith(id, StringComparison.OrdinalIgnoreCase)) { v = kv.Value; break; }
+                name = v.name; desc = v.desc;
+            }
+            if (string.IsNullOrEmpty(name)) { try { name = _namesOf?.Invoke(null, new object[] { id }) as string; } catch { } }
+            if (string.IsNullOrEmpty(name)) name = id;
+            r = (name, desc);
+            _resolved[id] = r;
+            return r;
+        }
+
+        // 화면 너비 약 26글자(한글 기준)에 맞춰 줄바꿈. 색 태그는 너비에서 뺌
+        static string Wrap(string text)
+        {
+            const float Max = 26f;
+            var outp = new StringBuilder(); bool changed = false;
+            var lines = text.Split('\n');
+            for (int li = 0; li < lines.Length; li++)
+            {
+                if (li > 0) outp.Append('\n');
+                var line = lines[li];
+                float w = 0; int lastSpace = -1; var cur = new StringBuilder(); float wAtSpace = 0;
+                for (int i = 0; i < line.Length; i++)
+                {
+                    char ch = line[i];
+                    if (ch == '<') { int e = line.IndexOf('>', i); if (e > i && e - i < 40) { cur.Append(line, i, e - i + 1); i = e; continue; } }
+                    float cw = ch >= 0x1100 ? 1f : (ch == ' ' ? 0.35f : 0.55f);
+                    if (ch == ' ') { lastSpace = cur.Length; wAtSpace = w; }
+                    cur.Append(ch); w += cw;
+                    if (w > Max)
+                    {
+                        changed = true;
+                        if (lastSpace > 0)
+                        {
+                            outp.Append(cur.ToString(0, lastSpace)).Append('\n');
+                            var rest = cur.ToString(lastSpace + 1, cur.Length - lastSpace - 1);
+                            cur.Clear().Append(rest); w -= wAtSpace + 0.35f;
+                        }
+                        else { var last = cur[cur.Length - 1]; cur.Length--; outp.Append(cur).Append('\n'); cur.Clear().Append(last); w = cw; }
+                        lastSpace = -1;
+                    }
+                }
+                outp.Append(cur);
+            }
+            return changed ? outp.ToString() : text;
+        }
+
+        // ---- 게임 번역표에서 스트라타젬 이름·설명 찾기 (ReplayKo 의 별도 스레드에서 한 번) ----
+        static readonly System.Text.RegularExpressions.Regex Tag = new(@"<[^<>]{1,40}>"), Ws = new(@"\s+"), Ph = new(@"\{[^{}]{1,30}\}");
+        // 태그 제거, 게임이 실행 중에 채우는 빈칸({0} 등)은 ? 로 표시
+        static string Clean(string s) => s == null ? null : Ws.Replace(Ph.Replace(Tag.Replace(s.Replace("\\n", "\n").Replace("\r", ""), ""), "?"), m => m.Value.Contains('\n') ? "\n" : " ").Trim();
+        static readonly string[] DescWords = { "content", "description", "desc", "tooltip", "text", "body", "info", "effect", "flavor", "lore" };
+
+        public static void BuildTexts(Dictionary<string, string> ko, Dictionary<string, string> en, Dictionary<string, List<string>> byEn, string enDir, string obs, string koDir)
+        {
+            // 스트라타젬 목록: 플러그인 원본 영어 이름표(strat_*)
+            var src = Path.Combine(enDir, "game_names.tsv");
+            if (!File.Exists(src)) src = Path.Combine(obs, "game_names.tsv");
+            if (!File.Exists(src)) return;
+            var ids = new List<(string id, string eng)>();
+            foreach (var l in File.ReadAllLines(src)) { var p = l.Split('\t'); if (p.Length == 2 && p[0].StartsWith("strat_", StringComparison.OrdinalIgnoreCase)) ids.Add((p[0], p[1])); }
+            if (ids.Count == 0) return;
+            var keysLower = new List<(string k, string lk)>(ko.Count);
+            foreach (var k in ko.Keys) keysLower.Add((k, k.ToLowerInvariant()));
+            bool Good(string k) => k != null && ko.TryGetValue(k, out var v) && !string.IsNullOrWhiteSpace(v);
+
+            var res = new Dictionary<string, (string, string)>(StringComparer.OrdinalIgnoreCase);
+            var log = new StringBuilder("# 스트라타젬 번역 키 (id, 이름 키, 설명 키, 같은 묶음의 다른 키)\n");
+            foreach (var (id, eng) in ids)
+            {
+                string nameKey = null, descKey = null; var lid = id.ToLowerInvariant();
+                // 게임 정보창 설명 키 형식(context_menu_tooltip_{식별자}_title / _content)을 먼저 시도
+                foreach (var pre in new[] { "context_menu_tooltip_" + id, "context_menu_tooltip_" + lid })
+                {
+                    if (nameKey == null && Good(pre + "_title")) nameKey = pre + "_title";
+                    if (descKey == null && Good(pre + "_content")) descKey = pre + "_content";
+                }
+                var ne = Ws.Replace(Tag.Replace(eng, ""), " ").Trim();
+                if (nameKey == null && byEn.TryGetValue(ne, out var cands)) nameKey = ReplayKo.PickKey(id, cands);
+                // 이름 키에서 name/title 을 설명 단어로 바꾼 키
+                if (nameKey != null && descKey == null)
+                {
+                    foreach (var from in new[] { "name", "title", "Name", "Title", "NAME", "TITLE" })
+                    {
+                        int at = nameKey.LastIndexOf(from, StringComparison.Ordinal);
+                        if (at < 0) continue;
+                        foreach (var dw in DescWords)
+                        {
+                            var w = char.IsUpper(from[0]) ? (char.IsUpper(from[1]) ? dw.ToUpperInvariant() : char.ToUpperInvariant(dw[0]) + dw.Substring(1)) : dw;
+                            var k = nameKey.Substring(0, at) + w + nameKey.Substring(at + from.Length);
+                            if (Good(k)) { descKey = k; break; }
+                        }
+                        if (descKey != null) break;
+                    }
+                }
+                // 같은 묶음(이름 키의 마지막 구분자 앞부분이 같은 키) 중 설명으로 보이는 것
+                var sib = new List<string>();
+                if (nameKey != null)
+                {
+                    int cut = nameKey.LastIndexOfAny(new[] { '.', '_', '/', ':', '-' });
+                    if (cut > 3)
+                    {
+                        var pre = nameKey.Substring(0, cut + 1);
+                        foreach (var (k, lk) in keysLower) if (k != nameKey && k.StartsWith(pre, StringComparison.Ordinal)) { sib.Add(k); if (sib.Count > 40) break; }
+                    }
+                }
+                // 키 안에 식별자가 들어 있는 경우
+                var byId = new List<string>();
+                var core = lid.StartsWith("strat_") ? lid.Substring(6) : lid;
+                foreach (var (k, lk) in keysLower) if (lk.Contains(core)) { byId.Add(k); if (byId.Count > 40) break; }
+                string Best(List<string> ks)
+                {
+                    foreach (var dw in DescWords) foreach (var k in ks) if (k != nameKey && k.ToLowerInvariant().Contains(dw) && Good(k)) return k;
+                    return null;
+                }
+                descKey ??= Best(sib) ?? Best(byId);
+                if (nameKey == null) foreach (var k in byId) { var lk = k.ToLowerInvariant(); if ((lk.Contains("name") || lk.Contains("title")) && Good(k)) { nameKey = k; break; } }
+                var name = Good(nameKey) ? Clean(ko[nameKey]).Replace("\n", " ") : null;
+                var desc = Good(descKey) ? Clean(ko[descKey]) : null;
+                res[id] = (name, desc);
+                log.Append(id).Append('\t').Append(nameKey ?? "-").Append('\t').Append(descKey ?? "-").Append('\t').AppendLine(string.Join(" | ", sib.Count > 0 ? sib : byId));
+            }
+            _texts = res; _textsChanged = true;
+            int nd = 0; foreach (var v in res.Values) if (!string.IsNullOrEmpty(v.Item2)) nd++;
+            try { Directory.CreateDirectory(koDir); File.WriteAllText(Path.Combine(koDir, "strat_keys.txt"), log.ToString(), new UTF8Encoding(false)); } catch { }
+            Plugin.L.LogInfo($"스트라타젬 설명: {res.Count}개 중 설명 {nd}개 찾음 (observer\\ko\\strat_keys.txt)");
+        }
+    }
+
 
     // 깜빡임 진단: 같은 대상의 크기를 매 프레임 바꾸고 있으면(게임과 서로 되돌리는 중) 로그로 알림
     static class Diag
