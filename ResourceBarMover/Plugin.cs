@@ -423,6 +423,8 @@ namespace DoW4ResourceBarMover
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
         [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
         [StructLayout(LayoutKind.Sequential)] struct V2 { public float x, y; }
+        [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out RECT r);
+        [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
         [StructLayout(LayoutKind.Sequential)] struct StateBlock { public int format; public uint byteOffset, bitOffset, sizeInBits; }
         static IntPtr[] _assets = new IntPtr[0]; static int _assetFrame = -1000;
         static readonly List<IntPtr> _zoom = new(), _zoomOff = new();
@@ -538,13 +540,19 @@ namespace DoW4ResourceBarMover
             if (v != 0 && how != _how) { _how = how; Plugin.L.LogInfo($"부대창 휠: {how} 로 읽음 ({v})"); }
             return v;
         }
-        static bool MousePos(out float x, out float y)
+        // 커서 위치를 UI 좌표로: 창 크기(예: 4K)와 게임 렌더 해상도(Screen.width/height, 예: 1440p)가 다를 수 있어 비율로 바꿈
+        // (예전엔 창 픽셀을 그대로 써서 4K 화면에서 마우스가 부대창 밖으로 계산됐음)
+        internal static bool MousePos(out float x, out float y)
         {
             x = y = 0;
             if (!GetCursorPos(out var p)) return false;
             var h = GetForegroundWindow(); GetWindowThreadProcessId(h, out var pid);
             if (pid != (uint)Environment.ProcessId) return false;
-            ScreenToClient(h, ref p); x = p.X; y = U.ScreenH() - p.Y;
+            ScreenToClient(h, ref p);
+            if (!GetClientRect(h, out var r) || r.Right <= 0 || r.Bottom <= 0) return false;
+            float sw = U.ScreenW(), sh = U.ScreenH();
+            if (sw <= 0 || sh <= 0) { sw = r.Right; sh = r.Bottom; }
+            x = p.X * sw / r.Right; y = (r.Bottom - p.Y) * sh / r.Bottom;
             return true;
         }
         public static bool MouseOver(V3[] c)
@@ -1555,9 +1563,7 @@ namespace DoW4ResourceBarMover
         }
         static bool MouseOver(V3[] c)
         {
-            if (c == null || !GetCursorPos(out var p)) return false;
-            var h = GetForegroundWindow(); ScreenToClient(h, ref p);
-            float x = p.X, y = U.ScreenH() - p.Y;
+            if (c == null || !Wheel.MousePos(out var x, out var y)) return false;
             return x >= c[0].x && x <= c[2].x && y >= c[0].y && y <= c[2].y;
         }
 

@@ -1,6 +1,6 @@
 {
-    "version": "2026.12.14.14",
-    "notes": "부대창이 왼쪽으로 밀리다 사라지던 문제 수정, 부대창 휠 스크롤 재수정.",
+    "version": "2026.12.14.15",
+    "notes": "부대창 휠 스크롤 수정(마우스 위치 계산).",
     "files": [
         {
             "url": "dist/DoW4Launcher.ps1",
@@ -20,7 +20,7 @@
         {
             "url": "dist/pack/BepInEx_pack/BepInEx/patchers/ResourceBarMover.dll",
             "dst": "mods\\BepInEx_pack\\BepInEx\\patchers\\ResourceBarMover.dll",
-            "sha256": "b5fecd1ebb35c38f4139ab483191e70f88394cfe328f741c5eb893063aa1763c"
+            "sha256": "ac075a52bcb858fdbcb77f0aac3fdb0bc84e3018bec821666ec2b20b0605630d"
         },
         {
             "url": "dist/pack/BepInEx_pack/BepInEx/config/DoW4_DefaultBindings.json",
@@ -45,7 +45,7 @@
         {
             "url": "dist/CHANGELOG.txt",
             "dst": "CHANGELOG.txt",
-            "sha256": "1d0a51d81e49c3a2e7339b3a2118f7b3c857433b0f51e595b15d708a62ea518d"
+            "sha256": "3c98b7ef0ef852486ed14b3fb6e0defbbf87f1aefd52af93588f6fff9ec83ef2"
         }
     ]
 }
